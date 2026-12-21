@@ -191,14 +191,14 @@ export const PLATFORM_STARTER_FILES = [
 ];
 
 export const APP_DEPENDENCY_DEFAULTS = {
-  "@brightweblabs/app-shell": "^0.16.6",
-  "@brightweblabs/core-auth": "^0.12.4",
-  "@brightweblabs/infra": "^0.7.1",
-  "@brightweblabs/module-admin": "^0.10.0",
-  "@brightweblabs/module-crm": "^0.18.9",
-  "@brightweblabs/module-marketing": "^0.5.5",
-  "@brightweblabs/module-orgs": "^0.8.0",
-  "@brightweblabs/module-projects": "^0.21.2",
+  "@brightweblabs/app-shell": "^0.16.7",
+  "@brightweblabs/core-auth": "^0.12.5",
+  "@brightweblabs/infra": "^0.7.2",
+  "@brightweblabs/module-admin": "^0.10.1",
+  "@brightweblabs/module-crm": "^0.18.10",
+  "@brightweblabs/module-marketing": "^0.5.6",
+  "@brightweblabs/module-orgs": "^0.8.1",
+  "@brightweblabs/module-projects": "^0.21.3",
   "@brightweblabs/theme": "^0.8.5",
   "@brightweblabs/ui": "^1.5.8",
   "geist": "1.7.2",

@@ -1,5 +1,14 @@
 # @brightweblabs/module-orgs
 
+## 0.8.1
+
+### Patch Changes
+
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.16.7
+  - @brightweblabs/core-auth@0.12.5
+  - @brightweblabs/infra@0.7.2
+
 ## 0.8.0
 
 ### Minor Changes

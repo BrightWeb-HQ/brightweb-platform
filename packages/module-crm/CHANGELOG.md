@@ -1,5 +1,15 @@
 # @brightweblabs/module-crm
 
+## 0.18.10
+
+### Patch Changes
+
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.16.7
+  - @brightweblabs/core-auth@0.12.5
+  - @brightweblabs/infra@0.7.2
+  - @brightweblabs/module-orgs@0.8.1
+
 ## 0.18.9
 
 ### Patch Changes

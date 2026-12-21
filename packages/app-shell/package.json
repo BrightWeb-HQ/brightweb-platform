@@ -1,7 +1,7 @@
 {
   "name": "@brightweblabs/app-shell",
   "private": false,
-  "version": "0.16.6",
+  "version": "0.16.7",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "files": [
