@@ -12,6 +12,8 @@ overrides:
   react: 19.2.4
   react-dom: 19.2.4
   geist: 1.7.2
+  # Verdaccio 6.11.4 pins this exact version, which has a low-severity cache bug. Remove once Verdaccio moves on.
+  minimatch@11.0.9: 11.0.10
 
 # PostgreSQL binaries need packaged library symlinks restored after install.
 onlyBuiltDependencies:

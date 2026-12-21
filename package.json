@@ -56,6 +56,6 @@
     "react-test-renderer": "19.2.4",
     "supabase": "2.116.0",
     "typescript": "5.9.3",
-    "verdaccio": "^6.9.0"
+    "verdaccio": "^6.11.4"
   }
 }

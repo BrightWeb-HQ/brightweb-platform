@@ -32,6 +32,6 @@
     "next": "^16.0.0"
   },
   "devDependencies": {
-    "next": "16.1.6"
+    "next": "16.4.5"
   }
 }
