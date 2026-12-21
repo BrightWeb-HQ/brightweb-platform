@@ -1,5 +1,16 @@
 # @brightweblabs/module-projects
 
+## 0.21.3
+
+### Patch Changes
+
+- dba247f: Build and test against Next.js 16.4.5, which contains the current Next.js security fixes. This changes a development dependency only: runtime dependencies and the supported `next` peer range (`^16.0.0`) stay the same. New apps start on the matching package versions.
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.16.7
+  - @brightweblabs/core-auth@0.12.5
+  - @brightweblabs/infra@0.7.2
+  - @brightweblabs/module-orgs@0.8.1
+
 ## 0.21.2
 
 ### Patch Changes

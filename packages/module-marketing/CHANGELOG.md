@@ -1,5 +1,14 @@
 # @brightweblabs/module-marketing
 
+## 0.5.6
+
+### Patch Changes
+
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.16.7
+  - @brightweblabs/core-auth@0.12.5
+  - @brightweblabs/infra@0.7.2
+
 ## 0.5.5
 
 ### Patch Changes
