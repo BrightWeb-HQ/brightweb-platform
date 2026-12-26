@@ -655,6 +655,115 @@ test("workflow activity scan matches real CRM and project status rows with a key
   );
 });
 
+const deletedContactError = {
+  code: "23503",
+  message: 'insert or update on table "marketing_workflow_runs" violates foreign key constraint "marketing_workflow_runs_contact_id_fkey"',
+};
+
+function statusScanFixture(events: Row[]) {
+  const tables: Tables = {
+    marketing_worker_cursors: [],
+    app_activity_events: events.map((event, index) => ({
+      id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+      created_at: `2026-07-25T12:0${index}:00.000Z`,
+      ...event,
+    })),
+    marketing_workflows: [
+      { id: "crm-workflow", status: "active", trigger_type: "crm_status_changed", trigger_config: {} },
+      { id: "project-workflow", status: "active", trigger_type: "project_status_changed", trigger_config: {} },
+    ],
+    marketing_workflow_runs: [],
+    projects: [{ id: "project-1", organization_id: "organization-1" }],
+    crm_contacts: [
+      { id: "contact-kept", organization_id: null },
+      { id: "contact-project", organization_id: "organization-1", created_at: "2026-01-01T00:00:00.000Z" },
+    ],
+  };
+  const base = fakeSupabase(tables);
+  // Runs before each workflow run insert, then enforces the real contact foreign key.
+  const control: { beforeInsert?: (contactId: string) => Row | void } = {};
+  const supabase = {
+    ...base,
+    from(table: string) {
+      const query = base.from(table);
+      if (table !== "marketing_workflow_runs") return query;
+      const upsert = query.upsert.bind(query);
+      query.upsert = ((rows: Row[], options?: { ignoreDuplicates?: boolean }) => {
+        const contactId = rows[0]!.contact_id;
+        const error = control.beforeInsert?.(contactId)
+          ?? (tables.crm_contacts.some((contact) => contact.id === contactId) ? null : deletedContactError);
+        return error ? { select: async () => ({ data: null, error }) } : upsert(rows, options);
+      }) as typeof query.upsert;
+      return query;
+    },
+  };
+  return { tables, supabase, control };
+}
+
+function crmStatusEvent(contactId: string): Row {
+  return {
+    domain: "crm",
+    event_type: "crm_contact_status_changed",
+    entity_table: "crm_contacts",
+    entity_id: contactId,
+    payload: { contact_id: contactId, changes: { status: { from: "lead", to: "customer" } } },
+  };
+}
+
+function projectStatusEvent(payload: Row = {}): Row {
+  return {
+    domain: "projects",
+    event_type: "project_status_changed",
+    entity_table: "projects",
+    entity_id: "project-1",
+    payload: { project_id: "project-1", new_status: "active", ...payload },
+  };
+}
+
+test("workflow activity scan skips events for deleted contacts and still runs later ones", async () => {
+  const { tables, supabase } = statusScanFixture([
+    crmStatusEvent("contact-deleted"),
+    projectStatusEvent({ contact_id: "contact-deleted" }),
+    crmStatusEvent("contact-kept"),
+  ]);
+
+  assert.deepEqual(await scanActivityTriggers(supabase), { scanned: 3, enqueued: 1 });
+  assert.deepEqual(tables.marketing_workflow_runs.map((row) => row.contact_id), ["contact-kept"]);
+  assert.equal(tables.marketing_worker_cursors[0]?.cursor_id, tables.app_activity_events[2]!.id);
+});
+
+test("workflow activity scan survives a contact deleted between lookup and insert", async () => {
+  const { tables, supabase, control } = statusScanFixture([projectStatusEvent(), crmStatusEvent("contact-kept")]);
+  control.beforeInsert = (contactId) => {
+    if (contactId === "contact-project") {
+      tables.crm_contacts = tables.crm_contacts.filter((contact) => contact.id !== contactId);
+    }
+  };
+
+  assert.deepEqual(await scanActivityTriggers(supabase), { scanned: 2, enqueued: 1 });
+  assert.deepEqual(tables.marketing_workflow_runs.map((row) => row.contact_id), ["contact-kept"]);
+});
+
+test("workflow activity scan keeps its place when a run fails to save for any other reason", async () => {
+  for (const failure of [
+    { code: "57014", message: "canceling statement due to statement timeout" },
+    { message: "fetch failed" },
+    // The workflow, not the contact, disappeared: other matching workflows still need this event.
+    {
+      code: "23503",
+      message: 'insert or update on table "marketing_workflow_runs" violates foreign key constraint "marketing_workflow_runs_workflow_id_fkey"',
+    },
+  ]) {
+    const { tables, supabase, control } = statusScanFixture([crmStatusEvent("contact-kept")]);
+    control.beforeInsert = () => failure;
+    await assert.rejects(scanActivityTriggers(supabase), { message: failure.message });
+    assert.deepEqual(tables.marketing_worker_cursors, []);
+
+    control.beforeInsert = undefined;
+    assert.deepEqual(await scanActivityTriggers(supabase), { scanned: 1, enqueued: 1 });
+  }
+});
+
 test("workflow send does not repeat after a crash left the run position stale", async () => {
   const tables: Tables = {
     marketing_workflows: [{ id: "workflow-1", status: "active" }],

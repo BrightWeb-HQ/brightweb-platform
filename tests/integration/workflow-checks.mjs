@@ -100,6 +100,13 @@ export async function checkWorkflowTransactions({ db, service, connect, check, r
     await assert.rejects(deleteNode(client, f.id, f.nodes[0].id), error => error.code === '42501');
     assert.deepEqual(await rows(f.id), before);
   });
+  await check('a workflow run for a deleted contact fails on the constraint the activity scan recognizes', async () => {
+    const f = await fixture();
+    await assert.rejects(
+      service.query('INSERT INTO marketing_workflow_runs(workflow_id,contact_id) VALUES($1,$2)', [f.id, randomUUID()]),
+      error => error.code === '23503' && error.message.includes('"marketing_workflow_runs_contact_id_fkey"'),
+    );
+  });
   await check('workflow activation and pause enforce editable state', async () => {
     const f = await fixture();
     assert.equal((await status(service, f.id, 'active')).rows[0].result.status, 'active');
