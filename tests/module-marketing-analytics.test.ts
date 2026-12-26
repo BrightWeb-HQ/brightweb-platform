@@ -5,6 +5,7 @@ import {
   emptyMarketingMetrics,
   getCampaignAnalytics,
   getMarketingOverview,
+  getSegmentAnalytics,
 } from "../packages/module-marketing/src/analytics";
 
 test("marketing analytics dedupe engagement events to unique recipients", () => {
@@ -108,4 +109,75 @@ test("marketing analytics use aggregate RPCs instead of transferring event histo
   assert.equal(overview.openRate, 50);
   assert.equal(campaign.queue.sent, 7);
   assert.deepEqual(calls, ["get_marketing_overview_metrics", "get_marketing_campaign_metrics"]);
+});
+
+function segmentClient(rpcResult: { data: unknown; error: { code: string; message: string } | null }) {
+  const tables: string[] = [];
+  const rpcCalls: Array<[string, unknown]> = [];
+  const rows: Record<string, unknown[]> = {
+    marketing_campaigns: [{ id: "campaign-1" }, { id: "campaign-2" }],
+    marketing_message_events: [
+      { id: "event-1", recipient_id: "recipient-1", event_type: "opened" },
+      { id: "event-2", recipient_id: "recipient-1", event_type: "opened" },
+      { id: "event-3", recipient_id: null, event_type: "opened" },
+    ],
+  };
+  return {
+    tables,
+    rpcCalls,
+    rows,
+    async rpc(name: string, params: unknown) {
+      rpcCalls.push([name, params]);
+      return rpcResult;
+    },
+    from(table: string) {
+      tables.push(table);
+      const query: Record<string, unknown> = {
+        then: (resolve: (value: unknown) => unknown) =>
+          Promise.resolve({ data: rows[table] ?? null, count: 4, error: null }).then(resolve),
+      };
+      for (const method of ["select", "eq", "in", "not", "order", "range", "limit"]) query[method] = () => query;
+      return query;
+    },
+  };
+}
+
+test("segment analytics aggregate all campaigns in one RPC without reading events", async () => {
+  const supabase = segmentClient({
+    data: [{ sent_count: 4, delivered_count: 4, opened_count: 2, raw_opened_count: 3, queued_count: 5, recipient_sent_count: 4 }],
+    error: null,
+  });
+  const result = await getSegmentAnalytics(supabase, "segment-1");
+  assert.deepEqual(supabase.rpcCalls, [
+    ["get_marketing_campaign_set_metrics", { p_campaign_ids: ["campaign-1", "campaign-2"] }],
+  ]);
+  assert.deepEqual(supabase.tables, ["marketing_campaigns"]);
+  assert.equal(result.campaignCount, 2);
+  assert.equal(result.opened, 2);
+  assert.equal(result.rawEventTotals.opened, 3);
+  assert.equal(result.openRate, 50);
+  assert.deepEqual(result.queue, { queued: 5, sending: 0, sent: 4, failed: 0, suppressed: 0, skipped: 0 });
+});
+
+test("segment analytics read events when the RPC is not installed, and only then", async () => {
+  for (const code of ["PGRST202", "42883"]) {
+    const supabase = segmentClient({ data: null, error: { code, message: "missing function" } });
+    const result = await getSegmentAnalytics(supabase, "segment-1");
+    assert.equal(result.sent, 4);
+    assert.equal(result.opened, 2);
+    assert.equal(result.rawEventTotals.opened, 3);
+    assert.ok(supabase.tables.includes("marketing_message_events"));
+  }
+  const denied = segmentClient({ data: null, error: { code: "42501", message: "permission denied" } });
+  await assert.rejects(getSegmentAnalytics(denied, "segment-1"), /permission denied/);
+  assert.deepEqual(denied.tables, ["marketing_campaigns"]);
+});
+
+test("segment analytics without campaigns return zeros and skip the RPC", async () => {
+  const supabase = segmentClient({ data: null, error: null });
+  supabase.rows.marketing_campaigns = [];
+  const result = await getSegmentAnalytics(supabase, "segment-1");
+  assert.equal(result.campaignCount, 0);
+  assert.equal(result.rawEventTotals.opened, 0);
+  assert.deepEqual(supabase.rpcCalls, []);
 });

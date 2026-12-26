@@ -165,6 +165,22 @@ function aggregateRow(value: unknown): MarketingOverviewMetrics | null {
   };
 }
 
+function aggregateWithQueue(value: unknown): MarketingOverviewMetrics & { queue: MarketingQueueBreakdown } {
+  const row = (Array.isArray(value) ? value[0] : value) as Record<string, unknown> | null;
+  const count = (key: string) => Number(row?.[key] ?? 0);
+  return {
+    ...(aggregateRow(value) ?? emptyMarketingMetrics()),
+    queue: {
+      queued: count("queued_count"),
+      sending: count("sending_count"),
+      sent: count("recipient_sent_count"),
+      failed: count("failed_count"),
+      suppressed: count("suppressed_count"),
+      skipped: count("skipped_count"),
+    },
+  };
+}
+
 async function readAggregateRpc(supabase: unknown, name: string, params: Record<string, unknown>) {
   const client = db(supabase);
   if (typeof client.rpc !== "function") return null;
@@ -316,21 +332,7 @@ export async function getCampaignAnalytics(
 ): Promise<MarketingCampaignAnalytics> {
   const aggregate = await readAggregateRpc(supabase, "get_marketing_campaign_metrics", { p_campaign_id: campaignId });
   if (aggregate !== null) {
-    const metrics = aggregateRow(aggregate) ?? emptyMarketingMetrics();
-    const row = (Array.isArray(aggregate) ? aggregate[0] : aggregate) as Record<string, unknown> | null;
-    const count = (key: string) => Number(row?.[key] ?? 0);
-    return {
-      campaignId,
-      ...metrics,
-      queue: {
-        queued: count("queued_count"),
-        sending: count("sending_count"),
-        sent: count("recipient_sent_count"),
-        failed: count("failed_count"),
-        suppressed: count("suppressed_count"),
-        skipped: count("skipped_count"),
-      },
-    };
+    return { campaignId, ...aggregateWithQueue(aggregate) };
   }
   const scope = { campaignId };
   const [metrics, queue] = await Promise.all([
@@ -362,6 +364,11 @@ export async function getSegmentAnalytics(
     };
   }
 
+  const aggregate = await readAggregateRpc(supabase, "get_marketing_campaign_set_metrics", { p_campaign_ids: campaignIds });
+  if (aggregate !== null) {
+    return { segmentId, campaignCount: campaignIds.length, ...aggregateWithQueue(aggregate) };
+  }
+  // The app has not applied the segment metrics migration yet.
   const scope = { campaignIds };
   const [metrics, queue] = await Promise.all([
     getScopedMetrics(supabase, scope),
