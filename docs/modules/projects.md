@@ -9,7 +9,7 @@ Use [Base Contract](./base-contract.md) for the support-tier rules and [base-con
 ## What schema it installs
 
 - Baseline tables: `projects`, `project_members`, `project_milestones`, `project_tasks`, `project_links`, and `project_status_log`
-- Follow-up migrations: explicit participating organizations, client audiences, client-safe content, lifecycle fields, staff-only internal RLS, project activity payload behavior, same-project task/milestone enforcement, and deliberately authored member-task collaboration
+- Follow-up migrations: explicit participating organizations, client audiences, client-safe content, lifecycle fields, staff-only internal RLS, project activity payload behavior, same-project task/milestone enforcement, deliberately authored member-task collaboration, and an indexed per-project activity read that runs under the caller's own policies
 
 ## What package and domain logic it provides
 

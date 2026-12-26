@@ -16,6 +16,7 @@ import path from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import { checkOrganizationPolicy } from "./organization-policy-checks.mjs";
 import { checkTasksDashboard } from "./projects-dashboard-checks.mjs";
+import { checkProjectActivity } from "./project-activity-checks.mjs";
 import { checkProjects } from "./project-checks.mjs";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -812,6 +813,7 @@ try {
   await checkGeneratedTopologies({ cluster, check, root });
   await checkProjects({ db, connect, check, root });
   await runPolicyChecks(checkTasksDashboard, db);
+  await runPolicyChecks(checkProjectActivity, db);
   await checkProjectInheritance({ db, service, connect, check, identity, assign });
   await checkProjectsRelationships({ db, connect, check, root });
   await checkClientTasks({ db, connect, check, root });

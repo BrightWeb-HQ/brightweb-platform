@@ -814,6 +814,16 @@ async function hydrateProjectActivityRows(
   });
 }
 
+const PROJECT_ACTIVITY_RPC = "get_project_activity";
+
+type ProjectActivityRows = { rows: ActivityEventRow[]; total: number };
+
+function isMissingProjectActivityRpc(error: { code?: string; message?: string }) {
+  // PostgREST reports an unknown function as PGRST202; PostgreSQL as 42883.
+  if (error.code !== "PGRST202" && error.code !== "42883") return false;
+  return (error.message ?? "").includes(PROJECT_ACTIVITY_RPC);
+}
+
 export async function queryProjectActivity(
   supabase: SupabaseClient,
   projectId: string,
@@ -821,8 +831,47 @@ export async function queryProjectActivity(
 ): Promise<ProjectActivityPage> {
   const page = Math.max(1, Math.floor(query.page ?? 1));
   const pageSize = Math.min(100, Math.max(1, Math.floor(query.pageSize ?? 50)));
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const { rows, total } = await readProjectActivityRows(supabase, projectId, (page - 1) * pageSize, pageSize);
+
+  return {
+    items: await hydrateProjectActivityRows(supabase, rows),
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+async function readProjectActivityRows(
+  supabase: SupabaseClient,
+  projectId: string,
+  offset: number,
+  limit: number,
+): Promise<ProjectActivityRows> {
+  const { data, error } = await supabase.rpc(PROJECT_ACTIVITY_RPC, {
+    p_project_id: projectId,
+    p_limit: limit,
+    p_offset: offset,
+  });
+  if (error) {
+    // This package can be deployed before its database migration is applied.
+    if (isMissingProjectActivityRpc(error)) {
+      return readProjectActivityRowsFromTable(supabase, projectId, offset, limit);
+    }
+    throw new Error(error.message);
+  }
+
+  const result = data as { items?: ActivityEventRow[]; total?: number } | null;
+  return { rows: result?.items ?? [], total: result?.total ?? 0 };
+}
+
+async function readProjectActivityRowsFromTable(
+  supabase: SupabaseClient,
+  projectId: string,
+  from: number,
+  limit: number,
+): Promise<ProjectActivityRows> {
+  const to = from + limit - 1;
   const columns = "id, created_at, event_type, summary, payload, actor_profile_id";
 
   // Activity can identify a project through the canonical payload or the legacy
@@ -874,13 +923,7 @@ export async function queryProjectActivity(
       - (overlappingEvents.count ?? 0),
   );
 
-  return {
-    items: await hydrateProjectActivityRows(supabase, rows),
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  };
+  return { rows, total };
 }
 
 export async function listProjectActivity(
