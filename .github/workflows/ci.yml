@@ -464,6 +464,9 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - uses: ./.github/actions/test-postgres-image
+        with:
+          test-file: tests/database/admin-profile-visibility.mjs
       - name: Verify admin directory on real PostgreSQL
         run: node tests/database/admin-profile-visibility.mjs
 
@@ -482,6 +485,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Execute database permissions, transactions and upgrades
         run: pnpm test:database
+      - uses: ./.github/actions/test-postgres-image
+        with:
+          test-file: tests/database/crm-report-aggregates.mjs
       - name: Compare CRM report results and permissions on fresh and upgraded databases
         run: pnpm test:database:crm
 
