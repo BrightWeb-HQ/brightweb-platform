@@ -19,19 +19,21 @@ export async function checkAdminDirectory({ db, connect, check, identity }) {
 
   await check('Admin directory looks the caller role up once per statement', async () => {
     assert.ok(total > 2);
-    await db.query('BEGIN');
+    // Call counts are kept per connection, so start from one with none.
+    const reader = await connect();
+    await reader.query('BEGIN');
     try {
-      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [admin.userId]);
-      await db.query("SET LOCAL track_functions='all'; SET LOCAL ROLE authenticated");
-      assert.equal((await db.query(DIRECTORY)).rows.length, total);
-      await db.query('RESET ROLE');
-      const calls = await db.query(`
+      await reader.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [admin.userId]);
+      await reader.query("SET LOCAL track_functions='all'; SET LOCAL ROLE authenticated");
+      assert.equal((await reader.query(DIRECTORY)).rows.length, total);
+      await reader.query('RESET ROLE');
+      const calls = await reader.query(`
         SELECT funcname, calls::int FROM pg_stat_xact_user_functions
         WHERE funcid IN ('public.is_admin()'::regprocedure, 'public.is_staff()'::regprocedure)
         ORDER BY funcname`);
       assert.deepEqual(calls.rows, [{ funcname: 'is_admin', calls: 1 }, { funcname: 'is_staff', calls: 1 }]);
     } finally {
-      await db.query('ROLLBACK');
+      await reader.query('ROLLBACK');
     }
   });
 

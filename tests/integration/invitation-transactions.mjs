@@ -346,7 +346,7 @@ try {
     },
   );
   await checkSessions({ db, connect, check, identity, waitForLock });
-  await checkAdminDirectory({ db, connect, check, identity });
+  await runPolicyChecks((context) => checkAdminDirectory({ ...context, identity }), db);
   await runPolicyChecks(checkOrganizationPolicy, db);
   const crmFolder = path.join(
     root,
