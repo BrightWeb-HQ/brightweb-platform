@@ -858,13 +858,22 @@ export function createNextConfig({ template, selectedModules }) {
   }
 
   const transpilePackages = [...CORE_PACKAGES];
+  // Barrel entry points whose unused exports Next should skip, so a page only
+  // loads the components it renders.
+  const optimizePackageImports = [
+    "@brightweblabs/app-shell",
+    "@brightweblabs/core-auth/ui",
+    "@brightweblabs/ui",
+  ];
   if (selectedModules.includes("crm") || selectedModules.includes("marketing") || selectedModules.includes("projects")) {
     transpilePackages.push(ORGS_PACKAGE_NAME);
+    optimizePackageImports.push(`${ORGS_PACKAGE_NAME}/ui`);
   }
 
   for (const moduleDefinition of SELECTABLE_MODULES) {
     if (selectedModules.includes(moduleDefinition.key)) {
       transpilePackages.push(moduleDefinition.packageName);
+      optimizePackageImports.push(`${moduleDefinition.packageName}/ui`);
     }
   }
 
@@ -875,6 +884,12 @@ export function createNextConfig({ template, selectedModules }) {
     "  transpilePackages: [",
     ...transpilePackages.map((packageName) => `    "${packageName}",`),
     "  ],",
+    "  experimental: {",
+    "    // Load only the components a page uses from these entry points.",
+    "    optimizePackageImports: [",
+    ...optimizePackageImports.map((entryPoint) => `      "${entryPoint}",`),
+    "    ],",
+    "  },",
     "};",
     "",
     "export default nextConfig;",
