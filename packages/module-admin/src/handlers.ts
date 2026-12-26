@@ -1,5 +1,6 @@
 import { requireServerRoleAccess } from "@brightweblabs/core-auth/server";
 import { requireServiceRoleClient } from "@brightweblabs/infra/server";
+import { headers } from "next/headers";
 import {
   createAdminUserInvitationDeleteHandler,
   createAdminUserInvitationsHandler,
@@ -10,6 +11,7 @@ import { applyAdminRoleChanges } from "./roles";
 import { listAdminUsers } from "./users-data";
 import {
   createAdminUserInvitation,
+  listAdminOrganizationInvitations,
   listAdminUserInvitations,
   revokeAdminUserInvitation,
 } from "./invitations";
@@ -32,6 +34,8 @@ const invitationDependencies = {
   listInvitations: listAdminUserInvitations,
   createInvitation: createAdminUserInvitation,
   revokeInvitation: revokeAdminUserInvitation,
+  listOrganizationInvitations: listAdminOrganizationInvitations,
+  getRequestHeaders: headers,
 };
 
 const invitationHandlers = createAdminUserInvitationsHandler(invitationDependencies);

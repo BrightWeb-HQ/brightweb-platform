@@ -1,6 +1,7 @@
 import type { AdminUiClient, AdminUiClientOptions, AdminUserInvitation } from "./types";
 import { readPublicError } from "@brightweblabs/infra/robustness";
 import { observedFetch } from "@brightweblabs/infra/request-observability";
+import { ADMIN_INVITATIONS_INCLUDE_HEADER, ADMIN_INVITATIONS_INCLUDE_ORGANIZATIONS } from "../invitations-include";
 import {
   parseAdminInvitationDeleteResponse,
   parseAdminInvitationsResponse,
@@ -13,6 +14,39 @@ async function readPayload(response: Response): Promise<unknown> {
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new Error(readPublicError(payload, response.statusText || "Admin request failed.").message);
   return payload;
+}
+
+function toOrganizationInvitation(item: unknown, organization: { id: string; name: string }): AdminUserInvitation[] {
+  if (!item || typeof item !== "object") return [];
+  const record = item as Record<string, unknown>;
+  if (typeof record.id !== "string" || typeof record.email !== "string") return [];
+  const status: AdminUserInvitation["status"] = record.status === "accepted" || record.status === "revoked" || record.status === "expired" ? record.status : "pending";
+  return [{
+    id: record.id,
+    email: record.email,
+    role: "client" as const,
+    status,
+    createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
+    expiresAt: typeof record.expiresAt === "string" ? record.expiresAt : new Date().toISOString(),
+    source: "organization" as const,
+    organizationId: organization.id,
+    organizationName: organization.name,
+    organizationRole: record.role === "admin" ? "admin" as const : "member" as const,
+  }];
+}
+
+/** Null when the server left the field out, so the caller must read each organization instead. */
+function readIncludedOrganizationInvitations(payload: unknown): AdminUserInvitation[] | null {
+  const items = payload && typeof payload === "object"
+    ? (payload as { organizationInvitations?: unknown }).organizationInvitations
+    : null;
+  if (!Array.isArray(items)) return null;
+  return items.flatMap((item) => {
+    const { organizationId, organizationName } = (item ?? {}) as { organizationId?: unknown; organizationName?: unknown };
+    return typeof organizationId === "string" && typeof organizationName === "string"
+      ? toOrganizationInvitation(item, { id: organizationId, name: organizationName })
+      : [];
+  });
 }
 
 export function createAdminUiClient(basePath = "/api/admin/users", fetcher: typeof fetch = fetch, options: AdminUiClientOptions = {}): AdminUiClient {
@@ -38,24 +72,7 @@ export function createAdminUiClient(basePath = "/api/admin/users", fetcher: type
     const payload = await readPayload(await fetcher(`${organizationsRoot}/${encodeURIComponent(organization.id)}/invitations?status=all`));
     const data = payload && typeof payload === "object" && "data" in payload ? (payload as { data?: unknown }).data : null;
     const invitations = data && typeof data === "object" && "invitations" in data ? (data as { invitations?: unknown }).invitations : [];
-    return Array.isArray(invitations) ? invitations.flatMap((item) => {
-      if (!item || typeof item !== "object") return [];
-      const record = item as Record<string, unknown>;
-      if (typeof record.id !== "string" || typeof record.email !== "string") return [];
-      const status: AdminUserInvitation["status"] = record.status === "accepted" || record.status === "revoked" || record.status === "expired" ? record.status : "pending";
-      return [{
-        id: record.id,
-        email: record.email,
-        role: "client" as const,
-        status,
-        createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
-        expiresAt: typeof record.expiresAt === "string" ? record.expiresAt : new Date().toISOString(),
-        source: "organization" as const,
-        organizationId: organization.id,
-        organizationName: organization.name,
-        organizationRole: record.role === "admin" ? "admin" as const : "member" as const,
-      }];
-    }) : [];
+    return Array.isArray(invitations) ? invitations.flatMap((item) => toOrganizationInvitation(item, organization)) : [];
   };
 
   return {
@@ -74,10 +91,12 @@ export function createAdminUiClient(basePath = "/api/admin/users", fetcher: type
       )));
     },
     async listInvitations() {
-      const organizationsPromise = listOrganizations();
-      const globalPromise = readPayload(await fetcher(`${root}/invitations`)).then(parseAdminInvitationsResponse);
-      const [organizations, globalInvitations] = await Promise.all([organizationsPromise, globalPromise]);
-      const organizationInvitations = (await Promise.all(organizations.map(readOrganizationInvitations))).flat();
+      const payload = await readPayload(await fetcher(`${root}/invitations`, {
+        headers: { [ADMIN_INVITATIONS_INCLUDE_HEADER]: ADMIN_INVITATIONS_INCLUDE_ORGANIZATIONS },
+      }));
+      const globalInvitations = parseAdminInvitationsResponse(payload);
+      const organizationInvitations = readIncludedOrganizationInvitations(payload)
+        ?? (await Promise.all((await listOrganizations()).map(readOrganizationInvitations))).flat();
       return [...globalInvitations.map((invitation) => ({ ...invitation, source: "global" as const })), ...organizationInvitations]
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
     },
