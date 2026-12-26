@@ -268,6 +268,10 @@ function fakeSupabase(tables: Tables, options: {
       return new FakeQuery(tables, table, options.metrics);
     },
     async rpc(name: string, args: Record<string, unknown>) {
+      // An app that has not applied the migration yet: exercises the paged fallback.
+      if (name === "preview_marketing_segment") {
+        return { data: null, error: { code: "PGRST202", message: "Function not found" } };
+      }
       if (name === "process_marketing_resend_webhook") {
         const snapshot = structuredClone(tables);
         const recipient = (tables.marketing_campaign_recipients ?? []).find(
@@ -933,6 +937,29 @@ test("segment preview combines topic, engagement, and suppression filters", asyn
     email: "one@example.com",
     name: "Ana Silva",
   }]);
+});
+
+test("segment preview reads the count and sample from one database call", async () => {
+  const calls: unknown[] = [];
+  const sample = [{ id: "contact-1", email: "one@example.com", name: "Ana Silva" }];
+  let error: { code: string; message: string } | null = null;
+  const supabase = {
+    from: () => assert.fail("must not download contacts"),
+    rpc: async (...args: unknown[]) => {
+      calls.push(args);
+      return { data: error ? null : [{ match_count: 1204, sample }], error };
+    },
+  };
+
+  assert.deepEqual(await previewSegment(supabase, { topicIds: ["topic-1"] }, { limit: 8 }), { count: 1204, sample });
+  assert.deepEqual(calls, [["preview_marketing_segment", { p_rule: { topicIds: ["topic-1"] }, p_limit: 8 }]]);
+
+  await assert.rejects(previewSegment(supabase, { engagedWithinDays: 0 }, { limit: 8 }), /between 1 and 3650 days/);
+  await assert.rejects(previewSegment(supabase, {}, { limit: 0 }), /positive integer/);
+  assert.equal(calls.length, 1, "invalid input never reaches the database");
+
+  error = { code: "57014", message: "canceling statement due to statement timeout" };
+  await assert.rejects(previewSegment(supabase, {}, { limit: 8 }), /statement timeout/);
 });
 
 test("campaign segment intersects topic consent and never widens recipients", async () => {
