@@ -105,6 +105,10 @@ type ProjectsRequestContext = {
   params: Promise<{ id: string; itemId?: string }>;
 };
 
+/** These handlers answer with a fresh dashboard, so they ignore what the write returns. */
+type ProjectWrite<Write extends (...args: never[]) => Promise<unknown>> =
+  (...args: Parameters<Write>) => Promise<unknown>;
+
 export type ProjectsHttpDependencies = {
   getAccess: () => Promise<ServerUserAccess>;
   listProjects: typeof listProjects;
@@ -118,15 +122,15 @@ export type ProjectsHttpDependencies = {
   createOrganization: typeof createProjectOrganization;
   /** @deprecated POST uses createProjectWithAccess; retained for source compatibility. */
   createProject?: typeof createProject;
-  updateProject: typeof updateProject;
+  updateProject: ProjectWrite<typeof updateProject>;
   deleteProject: typeof deleteProject;
   syncMembers: typeof syncProjectMembers;
-  createMilestone: typeof createProjectMilestone;
-  updateMilestone: typeof updateProjectMilestone;
-  deleteMilestone: typeof deleteProjectMilestone;
+  createMilestone: ProjectWrite<typeof createProjectMilestone>;
+  updateMilestone: ProjectWrite<typeof updateProjectMilestone>;
+  deleteMilestone: ProjectWrite<typeof deleteProjectMilestone>;
   createTask: typeof createProjectTask;
-  updateTask: typeof updateProjectTask;
-  deleteTask: typeof deleteProjectTask;
+  updateTask: ProjectWrite<typeof updateProjectTask>;
+  deleteTask: ProjectWrite<typeof deleteProjectTask>;
   createLink: typeof createProjectLink;
   updateLink: typeof updateProjectLink;
   deleteLink: typeof deleteProjectLink;
