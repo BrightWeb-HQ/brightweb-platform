@@ -23,6 +23,7 @@ const migrations = ["core", "admin", "orgs", "crm"]
   .sort((left, right) => left.name.slice(0, 14).localeCompare(right.name.slice(0, 14)) || left.rank - right.rank);
 const reportMigration = "20261214120000_crm_report_aggregates.sql";
 const initplanMigration = "20261214125000_crm_contact_staff_policy_initplan.sql";
+const statusLogInitplanMigration = "20261226100000_crm_status_log_staff_policy_initplan.sql";
 const migrationIndex = (name) => migrations.findIndex((migration) => migration.name === name);
 const STAFF = 1, CLIENT = 2;
 
@@ -140,6 +141,16 @@ function functionCalls(user, query, names = ["is_staff"]) {
     .split("\n").filter((line) => line.includes("=")).map((line) => line.split("=")).map(([name, calls]) => [name, Number(calls)]));
 }
 
+// Dashboard statistics for contacts and the last 30 days of status changes.
+const contactStats = "SELECT row_to_json(s) FROM public.get_crm_contact_stats() s";
+const STATUS_CHANGES = 1200;
+function seedStatusLog() {
+  sql(`INSERT INTO public.crm_status_log(contact_id, previous_status, new_status, changed_at)
+    SELECT ('10000000-0000-4000-8000-' || lpad(to_hex(1 + i % 1500), 12, '0'))::uuid, 'lead',
+      (ARRAY['qualified','won','lost'])[1 + i % 3], now() - (i || ' minutes')::interval
+    FROM generate_series(1, ${STATUS_CHANGES}) i;`);
+}
+
 const reportBody = () => sql("SELECT prosrc FROM pg_proc WHERE proname = 'get_crm_report_aggregates'");
 const contactPolicies = () => sql(`SELECT polname, polcmd, polroles::regrole[]::text, polpermissive, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid)
   FROM pg_policy WHERE polrelid = 'public.crm_contacts'::regclass ORDER BY polname`);
@@ -163,6 +174,7 @@ try {
   applyMigrations((_migration, index) => index < migrationIndex(reportMigration));
   seedPeopleAndOrganizations();
   seed(1500);
+  seedStatusLog();
   const legacy = withoutTimestamp(await getCrmReportData(userClient(STAFF)));
   assert.equal(legacy.summary.totalContacts, 1500, "missing RPC falls back to the bounded row path");
 
@@ -175,11 +187,17 @@ try {
   const reportBeforeInitplan = withoutTimestamp(await staffReport());
   const callsBeforeInitplan = functionCalls(STAFF, "SELECT public.get_crm_report_aggregates()").is_staff;
   assert.ok(callsBeforeInitplan >= 1500, `B.1 baseline checks Staff once per contact (${callsBeforeInitplan} calls)`);
+  const statsBefore = json(asUser(STAFF, contactStats));
+  assert.equal(statsBefore.total_count, 1500);
+  assert.equal(statsBefore.qualified_last_30_days, STATUS_CHANGES / 3);
+  assert.equal(statsBefore.won_last_30_days, STATUS_CHANGES / 3);
+  const statsCallsBefore = functionCalls(STAFF, contactStats).is_staff;
+  assert.ok(statsCallsBefore >= STATUS_CHANGES, `baseline checks Staff once per status change (${statsCallsBefore} calls)`);
 
   const laterMigrations = (_migration, index) => index >= migrationIndex(initplanMigration);
   applyMigrations(laterMigrations);
-  // Only replay the CRM optimization under test. Core rejects name collisions.
-  applyMigrations(({ name }) => name === initplanMigration);
+  // Only replay the CRM optimizations under test. Core rejects name collisions.
+  applyMigrations(({ name }) => [initplanMigration, statusLogInitplanMigration].includes(name));
   assert.equal(sql("SELECT prosecdef FROM pg_proc WHERE proname = 'get_crm_report_aggregates'"), "f", "the report RPC runs with invoker rights");
   const aggregated = withoutTimestamp(await staffReport());
   assert.deepEqual(aggregated, legacy, "aggregate and legacy reports are identical, including ordering and labels");
@@ -192,10 +210,14 @@ try {
   console.log("PASS upgrade: missing RPC falls back; repeated migrations in real order; RPC report equals legacy report");
 
   // The contact policy now checks Staff once per statement. Only USING changed:
-  // name, command, role, permissive mode and WITH CHECK are untouched, and the
-  // other CRM policies are unchanged.
+  // name, command, role, permissive mode and WITH CHECK are untouched. Of the
+  // other CRM policies only USING of the status log policy changed, likewise.
   assert.equal(contactPolicies(), beforePolicies.replace(/\|is_staff\(\)\|is_staff\(\)$/, "|( SELECT is_staff() AS is_staff)|is_staff()"));
-  assert.equal(otherCrmPolicies(), beforeOtherPolicies);
+  const statusLogPolicy = (using) => `crm_status_log|Staff view crm status log|r|{authenticated}|t|${using}|`;
+  const otherPoliciesBefore = beforeOtherPolicies.split("\n");
+  assert.ok(otherPoliciesBefore.includes(statusLogPolicy("is_staff()")));
+  assert.deepEqual(otherCrmPolicies().split("\n"), otherPoliciesBefore.map((line) =>
+    line === statusLogPolicy("is_staff()") ? statusLogPolicy("( SELECT is_staff() AS is_staff)") : line));
   const contactsScan = (plan) => plan.slice(plan.findIndex((line) => /Seq Scan on crm_contacts/.test(line))).slice(0, 3).join("\n");
   for (const user of [STAFF, CLIENT]) {
     const plan = asUser(user, `EXPLAIN (COSTS OFF) ${reportBody()}`).split("\n");
@@ -206,6 +228,13 @@ try {
   const clientCalls = functionCalls(CLIENT, "SELECT public.get_crm_report_aggregates()").is_staff;
   assert.ok(callsAfterInitplan < 100 && clientCalls < 100, `Staff is checked per statement, not per contact (staff ${callsAfterInitplan}, client ${clientCalls} calls)`);
   console.log(`PASS initplan: only USING changed; is_staff() calls for one report ${callsBeforeInitplan} -> ${callsAfterInitplan} (client ${clientCalls})`);
+
+  // Dashboard statistics: same numbers, with Staff checked per statement.
+  assert.deepEqual(json(asUser(STAFF, contactStats)), statsBefore);
+  const statsCallsAfter = functionCalls(STAFF, contactStats).is_staff;
+  const clientStatsCalls = functionCalls(CLIENT, contactStats).is_staff;
+  assert.ok(statsCallsAfter < 100 && clientStatsCalls < 100, `Staff is checked per statement, not per status change (staff ${statsCallsAfter}, client ${clientStatsCalls} calls)`);
+  console.log(`PASS dashboard stats: same result; is_staff() calls ${statsCallsBefore} -> ${statsCallsAfter} (client ${clientStatsCalls})`);
 
   // RLS: a non-staff caller sees nothing; anonymous callers cannot execute.
   const client = withoutTimestamp(await getCrmReportData(userClient(CLIENT)));
@@ -246,6 +275,23 @@ try {
   assert.equal(sql("BEGIN; SET LOCAL ROLE anon; SELECT count(*) FROM public.crm_contacts; ROLLBACK;"), "0", "anon sees no contacts");
   console.log("PASS access: staff, admin, client, unknown, anon, revocation, promotion and write rules unchanged");
 
+  // The status log stays readable by Staff only and has no direct write access.
+  const visibleLog = "SELECT count(*) FROM public.crm_status_log";
+  const changes = String(STATUS_CHANGES);
+  assert.deepEqual(session([
+    { sql: setRole(ADMIN, "admin") },
+    { as: STAFF, sql: visibleLog }, { as: ADMIN, sql: visibleLog }, { as: CLIENT, sql: visibleLog }, { as: NO_PROFILE, sql: visibleLog }, { as: null, sql: visibleLog },
+    { as: STAFF, sql: "WITH changed AS (UPDATE public.crm_status_log SET reason = 'Edited' RETURNING 1) SELECT count(*) FROM changed" },
+    { as: STAFF, sql: "WITH removed AS (DELETE FROM public.crm_status_log RETURNING 1) SELECT count(*) FROM removed" },
+    { sql: setRole(STAFF, "client") }, { as: STAFF, sql: visibleLog },
+    { sql: setRole(CLIENT, "staff") }, { as: CLIENT, sql: visibleLog },
+  ]), [changes, changes, "0", "0", "0", "0", "0", "0", changes], "status log access follows the caller's current role");
+  for (const user of [STAFF, CLIENT]) {
+    assert.throws(() => asUser(user, "INSERT INTO public.crm_status_log(contact_id, new_status) VALUES ('10000000-0000-4000-8000-000000000001', 'won')"), /row-level security/, "nobody inserts status changes directly");
+  }
+  assert.equal(sql("BEGIN; SET LOCAL ROLE anon; SELECT count(*) FROM public.crm_status_log; ROLLBACK;"), "0", "anon sees no status changes");
+  console.log("PASS status log access: staff and admin read; everyone else sees none; direct writes stay blocked");
+
   // A hidden owner profile keeps its count but is labelled unknown, as before.
   sql(`DROP POLICY IF EXISTS "crm report hide owner" ON public.profiles;
     CREATE POLICY "crm report hide owner" ON public.profiles AS RESTRICTIVE FOR SELECT TO authenticated USING (email <> 'owner-a@example.test');`);
@@ -272,6 +318,7 @@ try {
   setup();
   applyMigrations(() => true);
   assert.match(contactPolicies(), /\|\( SELECT is_staff\(\) AS is_staff\)\|is_staff\(\)$/, "clean installs get the statement-level contact check");
+  assert.ok(otherCrmPolicies().split("\n").includes(statusLogPolicy("( SELECT is_staff() AS is_staff)")), "clean installs get the statement-level status log check");
   seedPeopleAndOrganizations();
   seed(300);
   assert.deepEqual(withoutTimestamp(await staffReport()), withoutTimestamp(await staffReport({ withRpc: false })));
