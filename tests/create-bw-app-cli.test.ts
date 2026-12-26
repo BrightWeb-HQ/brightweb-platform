@@ -910,8 +910,8 @@ test("bw upgrade appends only unapplied migrations and preserves drifted scaffol
   await fs.appendFile(starterPath, "\n// app-owned drift\n");
 
   const result = await upgradeBrightwebApp("crm", { targetDir, refreshStarters: true }, { workspaceRoot: REPO_ROOT, fetchImpl: mockNpmFetch });
-  assert.equal(result.migrationPlan.writes.length, 8);
-  assert.equal(result.migrationPlan.writes.at(-1)?.originalFileName, "20261214125000_crm_contact_staff_policy_initplan.sql");
+  assert.equal(result.migrationPlan.writes.length, 9);
+  assert.equal(result.migrationPlan.writes.at(-1)?.originalFileName, "20261226100000_crm_status_log_staff_policy_initplan.sql");
   assert.ok(result.drifted.includes("app/(shell)/crm/page.tsx"));
   assert.match(await fs.readFile(starterPath, "utf8"), /app-owned drift/);
   const appended = await fs.readFile(result.migrationPlan.writes[0].targetPath, "utf8");
