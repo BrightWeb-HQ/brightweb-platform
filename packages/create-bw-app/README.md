@@ -61,6 +61,7 @@ Current updater behavior:
 - in published mode, resolves those `@brightweblabs/*` target versions from npm at update time
 - fails the update if npm resolution fails unless you pass `--allow-stale-fallback`
 - re-syncs managed BrightWeb config files such as `next.config.ts`, `config/modules.ts`, and `config/shell.ts`
+- keeps the installed modules' UI entry points in `experimental.optimizePackageImports` (platform apps), so pages load only the components they use; an app that owns `next.config.ts` adds that list itself
 - preserves app-owned shell customizations in the scaffolded `config/shell.overrides.ts`
 - reports missing or drifted scaffold mounts and only rewrites them with `--refresh-starters`; tracked `owned` and `skipped` files remain protected, including managed config routes
 - prints the follow-up install command unless `--install` is passed
