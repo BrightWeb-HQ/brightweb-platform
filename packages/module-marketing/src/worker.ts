@@ -282,26 +282,48 @@ async function emailableRecipients(
   return allowed;
 }
 
-async function refreshCampaignState(supabase: unknown, campaignId: string, now: Date) {
-  const rowsResult = await db(supabase)
+async function countRecipients(supabase: unknown, campaignId: string, status: string) {
+  const result = await db(supabase)
     .from("marketing_campaign_recipients")
-    .select("status,attempt_count")
-    .eq("campaign_id", campaignId);
-  throwIfError(rowsResult.error);
-  const rows = (rowsResult.data ?? []) as Array<{
-    status: string;
-    attempt_count: number;
-  }>;
-  const statuses = rows.map((row) => row.status);
-  const sentCount = statuses.filter((status) => status === "sent").length;
-  const failedCount = statuses.filter((status) => status === "failed").length;
-  const queueDrained = !rows.some(
-    (row) =>
-      row.status === "queued"
-      || row.status === "sending"
-      || (row.status === "failed" && row.attempt_count < MAX_DELIVERY_ATTEMPTS),
-  );
-  const update = await db(supabase)
+    .select("id", { count: "exact", head: true })
+    .eq("campaign_id", campaignId)
+    .eq("status", status);
+  throwIfError(result.error);
+  // A failed HEAD request can arrive without an error body, so never read "no count" as zero.
+  if (typeof result.count !== "number") {
+    throw new Error("Campaign recipients could not be counted.");
+  }
+  return result.count as number;
+}
+
+async function refreshCampaignState(supabase: unknown, campaignId: string, now: Date) {
+  const campaign = await db(supabase)
+    .from("marketing_campaigns")
+    .select("updated_at")
+    .eq("id", campaignId)
+    .eq("status", "sending")
+    .maybeSingle();
+  throwIfError(campaign.error);
+  if (!campaign.data) return;
+  const updatedAt = campaign.data.updated_at;
+
+  // One query, so a recipient moving between these states cannot slip past it.
+  const unfinished = await db(supabase)
+    .from("marketing_campaign_recipients")
+    .select("id")
+    .eq("campaign_id", campaignId)
+    .or(`status.in.(queued,sending),and(status.eq.failed,attempt_count.lt.${MAX_DELIVERY_ATTEMPTS})`)
+    .limit(1);
+  throwIfError(unfinished.error);
+  if (!Array.isArray(unfinished.data)) {
+    throw new Error("Campaign recipients could not be checked.");
+  }
+  const queueDrained = unfinished.data.length === 0;
+
+  // Counted after the check, so a finished campaign keeps its final totals.
+  const sentCount = await countRecipients(supabase, campaignId, "sent");
+  const failedCount = await countRecipients(supabase, campaignId, "failed");
+  let update = db(supabase)
     .from("marketing_campaigns")
     .update({
       sent_count: sentCount,
@@ -310,7 +332,11 @@ async function refreshCampaignState(supabase: unknown, campaignId: string, now: 
     })
     .eq("id", campaignId)
     .eq("status", "sending");
-  throwIfError(update.error);
+  // Retrying failures or adding recipients touches the campaign. If that happened since the
+  // check, leave it sending: the next worker run looks again.
+  if (queueDrained) update = update.eq("updated_at", updatedAt);
+  const updated = await update;
+  throwIfError(updated.error);
 }
 
 export async function runMarketingWorker(
