@@ -150,7 +150,7 @@ export async function checkTasksDashboard({ db, connect, check }) {
     ]) await assert.rejects(dashboard(admin.client, args), error => error.code === '22023');
   });
 
-  // Row-level security for projects and project_tasks: the optimized policies
+  // Row-level security for projects, tasks, members and milestones: the optimized policies
   // must return exactly what the previous per-row helper expressions allowed.
   const legacyVisibility = async user => {
     await db.query('BEGIN');
@@ -158,13 +158,18 @@ export async function checkTasksDashboard({ db, connect, check }) {
       await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [user]);
       const projects = (await db.query('SELECT id::text FROM projects WHERE is_admin() OR (is_staff() AND (is_project_team_member(id) OR is_project_org_admin(id))) ORDER BY 1')).rows.map(row => row.id);
       const tasks = (await db.query('SELECT id::text FROM project_tasks WHERE is_admin() OR (is_staff() AND is_project_team_member(project_id)) ORDER BY 1')).rows.map(row => row.id);
-      return { projects, tasks };
+      const members = (await db.query('SELECT id::text FROM project_members WHERE is_admin() OR (is_staff() AND is_project_team_member(project_id)) ORDER BY 1')).rows.map(row => row.id);
+      const milestones = (await db.query("SELECT id::text FROM project_milestones WHERE is_admin() OR (is_staff() AND is_project_team_member(project_id)) OR (visibility = 'client' AND can_current_client_view_project(project_id)) ORDER BY 1")).rows.map(row => row.id);
+      return { projects, tasks, members, milestones };
     } finally { await db.query('ROLLBACK'); }
   };
   const actualVisibility = async client => ({
     projects: (await client.query('SELECT id::text FROM projects ORDER BY 1')).rows.map(row => row.id),
     tasks: (await client.query('SELECT id::text FROM project_tasks ORDER BY 1')).rows.map(row => row.id),
+    members: (await client.query('SELECT id::text FROM project_members ORDER BY 1')).rows.map(row => row.id),
+    milestones: (await client.query('SELECT id::text FROM project_milestones ORDER BY 1')).rows.map(row => row.id),
   });
+  const nothing = { projects: [], tasks: [], members: [], milestones: [] };
   const userOf = async profile => (await db.query('SELECT user_id::text FROM profiles WHERE id=$1', [profile])).rows[0].user_id;
   const assertSameAsLegacy = async (label, actor) => {
     const expected = await legacyVisibility(await userOf(actor.profile));
@@ -183,6 +188,10 @@ export async function checkTasksDashboard({ db, connect, check }) {
   await db.query("INSERT INTO project_members(project_id,profile_id,role) VALUES($1,$2,'observer') ON CONFLICT DO NOTHING", [visible, clientMember.profile]).catch(() => {});
   const tenantTasks = [randomUUID(), randomUUID()];
   for (const id of tenantTasks) await db.query("INSERT INTO project_tasks(id,project_id,title,status,priority) VALUES($1,$2,'Tenant task','todo','medium')", [id, tenantProject]);
+  const milestoneIds = {};
+  for (const [name, project] of Object.entries({ visible, hidden, tenantProject })) for (const visibility of ['client', 'staff']) {
+    milestoneIds[`${name}:${visibility}`] = (await admin.client.query("INSERT INTO project_milestones(project_id,title,visibility) VALUES($1,'Milestone',$2) RETURNING id::text", [project, visibility])).rows[0].id;
+  }
   const anonymous = await connect('anon');
 
   await check('project membership sets cannot be queried directly by signed-in users', async () => {
@@ -195,8 +204,10 @@ export async function checkTasksDashboard({ db, connect, check }) {
   });
 
   await check('project SELECT policies keep names, commands and roles and evaluate role checks once per statement', async () => {
-    const policies = (await db.query("SELECT tablename, policyname, cmd, roles::text[] AS roles, qual FROM pg_policies WHERE schemaname='public' AND tablename IN ('projects','project_tasks') AND cmd='SELECT' ORDER BY 1")).rows;
+    const policies = (await db.query("SELECT tablename, policyname, cmd, roles::text[] AS roles, qual FROM pg_policies WHERE schemaname='public' AND tablename IN ('projects','project_tasks','project_members','project_milestones') AND cmd='SELECT' ORDER BY 1")).rows;
     assert.deepEqual(policies.map(({ tablename, policyname, cmd, roles }) => ({ tablename, policyname, cmd, roles })), [
+      { tablename: 'project_members', policyname: 'Project staff view project members', cmd: 'SELECT', roles: ['authenticated'] },
+      { tablename: 'project_milestones', policyname: 'Authorized users view project milestones', cmd: 'SELECT', roles: ['authenticated'] },
       { tablename: 'project_tasks', policyname: 'Project staff view project tasks', cmd: 'SELECT', roles: ['authenticated'] },
       { tablename: 'projects', policyname: 'Project staff view projects', cmd: 'SELECT', roles: ['authenticated'] },
     ]);
@@ -207,10 +218,12 @@ export async function checkTasksDashboard({ db, connect, check }) {
     }
     const helpers = (await db.query("SELECT p.proname, p.prosecdef, p.provolatile, p.proconfig, has_function_privilege('anon', p.oid, 'EXECUTE') AS anon, has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='bw_project_access' AND p.proname IN ('current_project_team_ids','current_org_admin_project_ids') ORDER BY 1")).rows;
     assert.deepEqual(helpers, ['current_org_admin_project_ids', 'current_project_team_ids'].map(proname => ({ proname, prosecdef: true, provolatile: 's', proconfig: ['search_path=""'], anon: false, authenticated: true })));
-    const plan = (await staff.client.query('EXPLAIN (COSTS OFF) SELECT id FROM project_tasks WHERE status <> $1', ['done'])).rows.map(row => row['QUERY PLAN']).join('\n');
-    assert.match(plan, /InitPlan/);
-    assert.match(plan, /hashed SubPlan/);
-    assert.doesNotMatch(plan, /is_project_team_member/);
+    for (const table of ['project_tasks', 'project_members', 'project_milestones']) {
+      const plan = (await staff.client.query(`EXPLAIN (COSTS OFF) SELECT id FROM ${table} WHERE created_at <= now()`)).rows.map(row => row['QUERY PLAN']).join('\n');
+      assert.match(plan, /InitPlan/, table);
+      assert.match(plan, /hashed SubPlan/, table);
+      assert.doesNotMatch(plan, /is_project_team_member/, table);
+    }
   });
 
   const matrix = [
@@ -232,25 +245,53 @@ export async function checkTasksDashboard({ db, connect, check }) {
       if (actor === staff) assert.ok(expected.projects.includes(visible) && !expected.projects.includes(hidden) && !expected.tasks.includes(tenantTasks[0]));
       if (actor === otherStaff) assert.ok(expected.projects.includes(hidden) && expected.tasks.some(id => values.some(row => row[0] === id && row[1] === hidden)));
       if (actor === orgAdminStaff) assert.deepEqual([expected.projects.includes(tenantProject), expected.tasks.length], [true, 0]);
-      if ([orgAdminClient, clientMember, roleless].includes(actor)) assert.deepEqual(expected, { projects: [], tasks: [] });
+      if ([orgAdminClient, clientMember, roleless].includes(actor)) assert.deepEqual(expected, nothing);
+      if (actor === admin) assert.ok(Object.values(milestoneIds).every(id => expected.milestones.includes(id)));
+      if (actor === staff || actor === focus) assert.deepEqual([expected.members.length, expected.milestones], [3, [milestoneIds['visible:client'], milestoneIds['visible:staff']].sort()]);
+      if (actor === orgAdminStaff) assert.deepEqual([expected.members, expected.milestones], [[], []]);
     });
   }
 
+  await check('client milestone reads follow the project client access mode', async () => {
+    const granted = await identity('client'), notSelected = await identity('client'), outsider = await identity('client');
+    await db.query("INSERT INTO organization_members(organization_id,profile_id,role) VALUES($1,$2,'member'),($1,$3,'member'),($4,$5,'member')", [organization, granted.profile, notSelected.profile, otherOrganization, outsider.profile]);
+    const setAccess = access => admin.client.query('SELECT set_project_client_access($1,$2,$3::uuid[],$4::jsonb)',
+      [visible, access, access === 'hidden' ? [] : [organization], JSON.stringify(access === 'selected_clients' ? [{ organization_id: organization, profile_id: granted.profile }] : [])]);
+    const clientMilestone = [milestoneIds['visible:client']];
+    for (const [access, grantedSees, notSelectedSees] of [
+      ['hidden', [], []],
+      ['all_org_clients', clientMilestone, clientMilestone],
+      ['selected_clients', clientMilestone, []],
+      ['hidden', [], []],
+    ]) {
+      await setAccess(access);
+      for (const [actor, sees] of [[granted, grantedSees], [notSelected, notSelectedSees], [outsider, []]]) {
+        assert.deepEqual(await assertSameAsLegacy(`client access ${access}`, actor), { ...nothing, milestones: sees });
+      }
+    }
+    // Archiving a project does not by itself change what a client may read.
+    await setAccess('all_org_clients');
+    await db.query('UPDATE projects SET archived_at=now() WHERE id=$1', [visible]);
+    assert.deepEqual((await assertSameAsLegacy('archived project', granted)).milestones, clientMilestone);
+    await db.query('UPDATE projects SET archived_at=NULL WHERE id=$1', [visible]);
+    await setAccess('hidden');
+  });
+
   await check('project RLS denies anonymous reads and callers without a session', async () => {
     // Anonymous callers have no SELECT policy: no rows, or no table privilege at all.
-    for (const table of ['projects', 'project_tasks']) {
+    for (const table of ['projects', 'project_tasks', 'project_members', 'project_milestones']) {
       const rows = await anonymous.query(`SELECT id FROM ${table}`).then(result => result.rows, error => { assert.equal(error.code, '42501'); return []; });
       assert.deepEqual(rows, []);
     }
     const unauthenticated = await connect('authenticated');
-    assert.deepEqual(await actualVisibility(unauthenticated), { projects: [], tasks: [] });
+    assert.deepEqual(await actualVisibility(unauthenticated), nothing);
   });
 
   await check('project RLS follows membership removal, re-grant and role changes on the next statement', async () => {
     const window = { today, next7, profile: null, limit: 100, offset: 0 };
     assert.equal((await dashboard(revokedStaff.client, window)).total, 2);
     await db.query('DELETE FROM project_members WHERE project_id=$1 AND profile_id=$2', [tenantProject, revokedStaff.profile]);
-    assert.deepEqual(await assertSameAsLegacy('after membership removal', revokedStaff), { projects: [], tasks: [] });
+    assert.deepEqual(await assertSameAsLegacy('after membership removal', revokedStaff), nothing);
     assert.equal((await dashboard(revokedStaff.client, window)).total, 0);
     await db.query("INSERT INTO project_members(project_id,profile_id,role) VALUES($1,$2,'observer')", [tenantProject, revokedStaff.profile]);
     assert.deepEqual((await assertSameAsLegacy('after membership re-grant', revokedStaff)).projects, [tenantProject]);
@@ -258,11 +299,11 @@ export async function checkTasksDashboard({ db, connect, check }) {
     // Project members cannot be demoted, so the organization-admin path shows the role change.
     assert.deepEqual((await assertSameAsLegacy('before demotion', orgAdminStaff)).projects, [tenantProject]);
     await db.query("UPDATE user_role_assignments SET role_code='client' WHERE profile_id=$1", [orgAdminStaff.profile]);
-    assert.deepEqual(await assertSameAsLegacy('after demotion', orgAdminStaff), { projects: [], tasks: [] });
+    assert.deepEqual(await assertSameAsLegacy('after demotion', orgAdminStaff), nothing);
     await db.query("UPDATE user_role_assignments SET role_code='admin' WHERE profile_id=$1", [orgAdminStaff.profile]);
     assert.ok((await assertSameAsLegacy('after promotion', orgAdminStaff)).tasks.includes(tenantTasks[1]));
     assert.equal((await dashboard(orgAdminStaff.client, window)).total, (await dashboard(admin.client, window)).total);
   });
 
-  await db.query('DELETE FROM projects WHERE id = ANY($1::uuid[])', [[visible, hidden, tenantProject]]);
+  await admin.client.query('DELETE FROM projects WHERE id = ANY($1::uuid[])', [[visible, hidden, tenantProject]]);
 }
