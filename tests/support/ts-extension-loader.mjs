@@ -43,7 +43,7 @@ export async function resolve(specifier, context, defaultResolve) {
   if (specifier === "next/headers") {
     return {
       shortCircuit: true,
-      url: "data:text/javascript,export async function cookies(){return {getAll(){return []},set(){},setAll(){}}};",
+      url: "data:text/javascript,export async function cookies(){return {getAll(){return []},set(){},setAll(){}}} export async function headers(){return new Headers()};",
     };
   }
 
