@@ -1170,7 +1170,7 @@ for (const scope of [undefined, "core"]) test(`${scope ?? "full"} bw upgrade inc
   const result = await upgradeBrightwebApp(scope, { targetDir }, { workspaceRoot: REPO_ROOT, fetchImpl: mockNpmFetch });
   assert.ok(result.migrationPlan.writes.some((entry: { moduleKey: string }) => entry.moduleKey === "core"));
   const updated = await readJson(manifestPath);
-  assert.equal(updated.migrationCursor.core, "20261215120340_activity_staff_policy_initplan.sql");
+  assert.equal(updated.migrationCursor.core, "20261226105000_core_notification_count_cap.sql");
 });
 
 test("bw upgrade never refreshes an owned scaffold file", async (t) => {
