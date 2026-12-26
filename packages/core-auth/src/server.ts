@@ -1,3 +1,4 @@
+import { cache } from "react";
 import type { User } from "@supabase/supabase-js";
 import { redirect } from "next/navigation";
 import {
@@ -86,18 +87,53 @@ function projectReadQueryError(
   };
 }
 
-export async function requireServerUserAccess(): Promise<ServerUserAccess> {
+type ServerSupabase = Awaited<ReturnType<typeof createServerSupabase>>;
+
+// Begin a check now and read it later. A check nobody reads, because an earlier
+// one already denied access, must not surface as an unhandled rejection.
+function startCheck<T>(run: () => PromiseLike<T>): Promise<T> {
+  const check = (async () => await run())();
+  check.catch(() => {});
+  return check;
+}
+
+// Starts the identity, profile and role checks together. The results are raw:
+// callers must await `auth` and see a verified user before reading the others.
+// Both RPCs take no identity; the database derives it from the signed token.
+// cache() shares one set of checks within a single React server render. Route
+// handlers, server actions and plain Node have no such render and never share.
+const startAccessChecks = cache(async () => {
   const supabase = await createServerSupabase();
+  // Presence only, so visitors without a session cost no database calls. It also
+  // completes any token refresh before the checks read the token. Nothing in this
+  // unverified session may be read, logged or returned.
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) return null;
+
+  return {
+    supabase,
+    auth: startCheck(() => supabase.auth.getUser()),
+    // GET keeps the client's automatic retry after a dropped connection.
+    profile: startCheck(() => supabase.rpc("current_profile_id", {}, { get: true })),
+    role: startCheck(() => supabase.rpc("current_global_role")),
+  };
+});
+
+export async function requireServerUserAccess(): Promise<ServerUserAccess> {
+  const checks = await startAccessChecks();
+  if (!checks) return { ok: false, status: 401, error: "Não autorizado." };
+
+  const { supabase } = checks;
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await checks.auth;
 
   if (authError || !user) {
     return { ok: false, status: 401, error: "Não autorizado." };
   }
 
-  const { profileId, error: profileError, revoked } = await getProfileIdForUser(supabase, user.id);
+  const { profileId, error: profileError, revoked } = resolveProfile(await checks.profile, user.id);
   if (revoked) return { ok: false, status: 401, error: "Não autorizado." };
   if (!profileId) {
     return profileError
@@ -105,7 +141,7 @@ export async function requireServerUserAccess(): Promise<ServerUserAccess> {
       : { ok: false, status: 409, error: "Perfil em falta." };
   }
 
-  const { data: roleRaw, error: roleError } = await supabase.rpc("current_global_role");
+  const { data: roleRaw, error: roleError } = await checks.role;
   if (roleError?.code === "PT401") return { ok: false, status: 401, error: "Não autorizado." };
   if (roleError) {
     console.error("[core-auth.requireServerUserAccess.role]", {
@@ -290,16 +326,25 @@ export async function requireProjectReadAccess(projectId: string): Promise<Proje
   })(projectId);
 }
 
+type ProfileLookup = { profileId: string | null; error: string | null; revoked?: boolean };
+
 export async function getProfileIdForUser(
-  supabase: Awaited<ReturnType<typeof createServerSupabase>>,
+  supabase: ServerSupabase,
   userId: string,
-): Promise<{ profileId: string | null; error: string | null; revoked?: boolean }> {
+): Promise<ProfileLookup> {
   const { data: profile, error } = await supabase
     .from("profiles")
     .select("id")
     .eq("user_id", userId)
     .maybeSingle<{ id: string }>();
 
+  return resolveProfile({ data: profile?.id ?? null, error }, userId);
+}
+
+function resolveProfile(
+  { data, error }: { data: unknown; error: { code?: string; message?: string } | null },
+  userId: string,
+): ProfileLookup {
   if (error?.code === "PT401") return { profileId: null, error: "Não autorizado.", revoked: true };
   if (error) {
     console.error("[core-auth.getProfileIdForUser]", {
@@ -310,24 +355,28 @@ export async function getProfileIdForUser(
     return { profileId: null, error: "Não foi possível carregar o perfil." };
   }
 
-  return { profileId: profile?.id ?? null, error: null };
+  return { profileId: typeof data === "string" && data ? data : null, error: null };
 }
 
 export async function getServerAccess(): Promise<ServerAccess> {
-  const supabase = await createServerSupabase();
+  const checks = await startAccessChecks();
+  if (!checks) {
+    return { user: null, profile: null, role: null, isStaff: false, isAdmin: false, canAccessInsightsCms: false };
+  }
+
   const {
     data: { user },
     error: authError,
-  } = await supabase.auth.getUser();
+  } = await checks.auth;
 
   if (authError || !user) {
     return { user: null, profile: null, role: null, isStaff: false, isAdmin: false, canAccessInsightsCms: false };
   }
 
-  const { profileId, revoked } = await getProfileIdForUser(supabase, user.id);
+  const { profileId, revoked } = resolveProfile(await checks.profile, user.id);
   const { data: roleValue, error } = revoked
     ? { data: null, error: null }
-    : await supabase.rpc("current_global_role");
+    : await checks.role;
   if (revoked || error?.code === "PT401") {
     return { user: null, profile: null, role: null, isStaff: false, isAdmin: false, canAccessInsightsCms: false };
   }
