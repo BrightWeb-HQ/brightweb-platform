@@ -760,7 +760,7 @@ test("bw add projects resolves orgs, writes overlays, migrations, and manifest s
   const release = await readJson(path.join(REPO_ROOT, "brightweb-release.json"));
   assert.equal(updated.modules.orgs.version, release.packages["@brightweblabs/module-orgs"]);
   assert.equal(updated.modules.projects.version, release.packages["@brightweblabs/module-projects"]);
-  assert.equal(updated.migrationCursor.projects, "20261226102000_project_member_milestone_select_rls_initplan.sql");
+  assert.equal(updated.migrationCursor.projects, "20261226120000_project_activity_rpc.sql");
   assert.match(await fs.readFile(path.join(targetDir, "app", "globals.css"), "utf8"), /@source "\.\.\/node_modules\/@brightweblabs\/module-projects\/src";/);
   assert.match(
     await fs.readFile(path.join(targetDir, "config", "module-toolbar-controls.tsx"), "utf8"),
@@ -832,7 +832,7 @@ test("bw upgrade appends and repeats safely with workspace-root migrations", asy
   assert.equal(await fs.readFile(manifestPath, "utf8"), before);
   await assert.rejects(fs.access(dryRun.migrationPlan.writes[0].targetPath), { code: "ENOENT" });
   await upgradeBrightwebApp("admin", { targetDir }, runtime);
-  assert.match(await fs.readFile(dryRun.migrationPlan.writes[0].targetPath, "utf8"), /assert_profile_auth_identity_v1/);
+  assert.match(await fs.readFile(dryRun.migrationPlan.writes[0].targetPath, "utf8"), /admin_directory_policy_initplan/);
   assert.equal((await readJson(manifestPath)).migrationCursor.admin, latest);
   const repeated = await upgradeBrightwebApp("admin", { targetDir, dryRun: true }, runtime);
   assert.equal(repeated.migrationPlan.writes.length, 0);
@@ -962,6 +962,7 @@ test("bw upgrade stops at a safe enforcement boundary and requires explicit dest
   const tasksDashboardMigration = "20261214121000_tasks_dashboard_rpc.sql";
   const taskPolicyMigration = "20261214130000_project_task_select_rls_initplan.sql";
   const memberMilestonePolicyMigration = "20261226102000_project_member_milestone_select_rls_initplan.sql";
+  const projectActivityMigration = "20261226120000_project_activity_rpc.sql";
   const firstPhase = await upgradeBrightwebApp(
     "projects",
     { targetDir, refreshStarters: true },
@@ -984,6 +985,7 @@ test("bw upgrade stops at a safe enforcement boundary and requires explicit dest
     tasksDashboardMigration,
     taskPolicyMigration,
     memberMilestonePolicyMigration,
+    projectActivityMigration,
   ]);
   assert.ok(firstPhase.plan.packageUpdates.some((entry: { packageName: string }) => entry.packageName === "@brightweblabs/module-projects"));
   assert.ok(firstPhase.plan.fileWrites.some((entry: { relativePath: string }) => entry.relativePath === setupRoute));
@@ -1010,10 +1012,11 @@ test("bw upgrade stops at a safe enforcement boundary and requires explicit dest
     tasksDashboardMigration,
     taskPolicyMigration,
     memberMilestonePolicyMigration,
+    projectActivityMigration,
   ]);
   const boundedDoctor = await doctorBrightwebApp({ targetDir }, { workspaceRoot: REPO_ROOT });
   assert.equal(doctorChecks(boundedDoctor).find((entry) => entry.id === "migration-provenance-projects")?.status, "PASS");
-  assert.match(doctorChecks(boundedDoctor).find((entry) => entry.id === "migration-deferred-projects")?.message ?? "", /11 later package migrations/);
+  assert.match(doctorChecks(boundedDoctor).find((entry) => entry.id === "migration-deferred-projects")?.message ?? "", /12 later package migrations/);
 
   const cleanupPhase = await upgradeBrightwebApp(
     "projects",
@@ -1022,10 +1025,10 @@ test("bw upgrade stops at a safe enforcement boundary and requires explicit dest
   );
   assert.deepEqual(
     cleanupPhase.migrationPlan.writes.map((entry: { originalFileName: string }) => entry.originalFileName),
-    [identityCleanupMigration, nextStepsCleanupMigration, memberRolesMigration, projectPermissionsMigration, relationshipMigration, clientTaskMigration, optionalResponseMigration, deleteClientTasksMigration, tasksDashboardMigration, taskPolicyMigration, memberMilestonePolicyMigration],
+    [identityCleanupMigration, nextStepsCleanupMigration, memberRolesMigration, projectPermissionsMigration, relationshipMigration, clientTaskMigration, optionalResponseMigration, deleteClientTasksMigration, tasksDashboardMigration, taskPolicyMigration, memberMilestonePolicyMigration, projectActivityMigration],
   );
   upgradedManifest = await readJson(manifestPath);
-  assert.equal(upgradedManifest.migrationCursor.projects, memberMilestonePolicyMigration);
+  assert.equal(upgradedManifest.migrationCursor.projects, projectActivityMigration);
 });
 
 test("bw upgrade rejects ambiguous, unknown, and backwards migration cutoffs before writing", async (t) => {
@@ -1173,7 +1176,7 @@ for (const scope of [undefined, "core"]) test(`${scope ?? "full"} bw upgrade inc
   const result = await upgradeBrightwebApp(scope, { targetDir }, { workspaceRoot: REPO_ROOT, fetchImpl: mockNpmFetch });
   assert.ok(result.migrationPlan.writes.some((entry: { moduleKey: string }) => entry.moduleKey === "core"));
   const updated = await readJson(manifestPath);
-  assert.equal(updated.migrationCursor.core, "20261215120340_activity_staff_policy_initplan.sql");
+  assert.equal(updated.migrationCursor.core, "20261226105000_core_notification_count_cap.sql");
 });
 
 test("bw upgrade never refreshes an owned scaffold file", async (t) => {

@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useShellAction } from "@brightweblabs/app-shell";
+import { useShellAction, useShellNavigate } from "@brightweblabs/app-shell";
+import { createRefreshScheduler } from "@brightweblabs/infra/request-observability";
 
 import type { CrmContact, CrmContactsListParams, CrmContactsListResult, CrmContactStatusStats, CrmOwnerOption, CrmStatusLog } from "../data";
 import type { CrmContactStatus } from "../server";
@@ -87,6 +88,9 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   const summaryRequestAbort = useRef<AbortController | null>(null);
   const contactTimelineRequestGeneration = useRef(0);
   const contactTimelineRequestAbort = useRef<AbortController | null>(null);
+  /** The contact in the address that was already opened or looked up. */
+  const linkedContactId = useRef<string | null>(null);
+  const linkedContactAbort = useRef<AbortController | null>(null);
   const summaryLoadFailed = summaryResourceKeys.some((key) => summaryResourceStates[key].status === "rejected");
   const loadFailed = contactsLoadFailed || summaryLoadFailed;
 
@@ -107,16 +111,21 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   };
 
   useEffect(() => {
-    if (typeof window === "undefined" || contacts.items.length === 0) return;
+    if (typeof window === "undefined" || !contactsHasData) return;
     const contactId = new URL(window.location.href).searchParams.get("contact");
     if (!contactId) return;
     const contact = contacts.items.find((item) => item.id === contactId);
-    if (!contact) return;
+    if (!contact) {
+      if (linkedContactId.current !== contactId) void openLinkedContact(contactId);
+      return;
+    }
+    linkedContactAbort.current?.abort();
+    linkedContactId.current = contactId;
     setEditingContact(contact);
     setContactOrganizationToSelect(null);
     setContactDialogOpen(true);
     void loadContactTimeline(contact.id);
-  }, [contacts.items]);
+  }, [contacts.items, contactsHasData]);
 
   const requestParams = useMemo<CrmContactsListParams>(() => ({
     page: params.page,
@@ -128,7 +137,16 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     sort: params.sort,
   }), [debouncedSearch, params.organizationId, params.ownerProfileId, params.page, params.pageSize, params.sort, params.status]);
 
+  // Live refreshes wait for a load in flight instead of cancelling it, so a slow
+  // server still gets to answer while events keep coming.
+  const liveLoadsRef = useRef({ contacts: () => {}, summary: () => {} });
+  const [liveRefresh] = useState(() => ({
+    contacts: createRefreshScheduler({ run: () => liveLoadsRef.current.contacts() }),
+    summary: createRefreshScheduler({ run: () => liveLoadsRef.current.summary() }),
+  }));
+
   const loadContacts = useCallback(async (nextParams: CrmContactsListParams) => {
+    const finish = liveRefresh.contacts.begin();
     contactsRequestAbort.current?.abort();
     const controller = new AbortController();
     contactsRequestAbort.current = controller;
@@ -147,9 +165,11 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     } finally {
       if (contactsRequestAbort.current === controller) contactsRequestAbort.current = null;
       if (generation === contactsRequestGeneration.current) setLoading(false);
+      finish();
     }
-  }, [client]);
+  }, [client, liveRefresh]);
   const loadSummary = useCallback(async (requestedKeys: SummaryResourceKey[] = summaryResourceKeys) => {
+    const finish = liveRefresh.summary.begin();
     summaryRequestAbort.current?.abort();
     const controller = new AbortController();
     summaryRequestAbort.current = controller;
@@ -184,7 +204,8 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
       }
     }));
     if (summaryRequestAbort.current === controller) summaryRequestAbort.current = null;
-  }, [client]);
+    finish();
+  }, [client, liveRefresh]);
   const loadContactTimeline = async (contactId: string) => {
     contactTimelineRequestAbort.current?.abort();
     const controller = new AbortController();
@@ -203,7 +224,28 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     }
   };
 
+  // The address can name a contact that is not on the loaded page of the list.
+  const openLinkedContact = async (contactId: string) => {
+    linkedContactAbort.current?.abort();
+    const controller = new AbortController();
+    linkedContactAbort.current = controller;
+    linkedContactId.current = contactId;
+    try {
+      const result = await client.listContacts({ contactId, page: 1, pageSize: 1 }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      // Missing and inaccessible contacts look the same here: selecting null drops the link.
+      selectContact(result.items.find((item) => item.id === contactId) ?? null);
+    } catch {
+      // Keep the link so reloading the page tries again. Retrying on a list refresh could
+      // replace a form the user has opened since.
+    }
+  };
+
   useEffect(() => () => {
+    liveRefresh.contacts.cancel();
+    liveRefresh.summary.cancel();
+    linkedContactAbort.current?.abort();
+    linkedContactId.current = null;
     contactsRequestAbort.current?.abort();
     summaryRequestAbort.current?.abort();
     contactTimelineRequestAbort.current?.abort();
@@ -243,8 +285,14 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     if (skippedInitialContacts.current) { skippedInitialContacts.current = false; return; }
     void loadContacts(requestParams);
   }, [loadContacts, requestParams]);
-  const refresh = async () => { await Promise.all([loadContacts({ ...params, search: params.search?.trim() || undefined }), loadSummary()]); };
+  const refreshContacts = () => loadContacts({ ...params, search: params.search?.trim() || undefined });
+  const refresh = async () => { await Promise.all([refreshContacts(), loadSummary()]); };
+  useEffect(() => {
+    liveLoadsRef.current = { contacts: () => { void refreshContacts(); }, summary: () => { void loadSummary(); } };
+  });
   const selectContact = (contact: CrmContact | null) => {
+    linkedContactAbort.current?.abort();
+    linkedContactId.current = contact?.id ?? null;
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       if (contact) url.searchParams.set("contact", contact.id);
@@ -272,17 +320,18 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   };
   const openDelete = (ids: string[]) => { setDeleteTargets(ids); setDeleteDialogOpen(true); };
   const deleteContacts = async (ids: string[]) => { await client.deleteContacts(ids); setSelectedIds([]); setContactDialogOpen(false); await refresh(); };
+  const navigate = useShellNavigate();
   const openOrganizationId = (organizationId: string) => {
     const collectionHref = navigation.organizationsHref ?? "/crm/organizations";
     const href = navigation.organizationHref?.(organizationId) ?? `${collectionHref}?organization=${encodeURIComponent(organizationId)}`;
-    window.location.assign(href);
+    navigate(href);
   };
   const openOrganization = (organization: CrmOrganization) => openOrganizationId(organization.id);
-  const openOrganizations = () => window.location.assign(navigation.organizationsHref ?? "/crm/organizations");
+  const openOrganizations = () => navigate(navigation.organizationsHref ?? "/crm/organizations");
   const createOrganization = () => {
     const url = new URL(navigation.organizationsHref ?? "/crm/organizations", window.location.origin);
     url.searchParams.set("create", "organization");
-    window.location.assign(`${url.pathname}${url.search}${url.hash}`);
+    navigate(url.href);
   };
   const saveOrganization = async (input: CrmOrganizationFormInput, current?: CrmOrganization | null) => {
     const saved = current
@@ -317,9 +366,13 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     };
   }, [contacts.items, stats.activity, timeline]);
 
-  useShellAction(CRM_UI_EVENTS.createContact, () => { setEditingContact(null); setContactOrganizationToSelect(null); setContactDialogOpen(true); });
+  useShellAction(CRM_UI_EVENTS.createContact, () => { linkedContactAbort.current?.abort(); setEditingContact(null); setContactOrganizationToSelect(null); setContactDialogOpen(true); });
   useShellAction(CRM_UI_EVENTS.createOrganization, () => createOrganization());
-  useShellAction(CRM_UI_EVENTS.refresh, () => { void refresh(); });
+  useShellAction<{ source?: string } | undefined>(CRM_UI_EVENTS.refresh, (detail) => {
+    if (detail?.source !== "realtime") { void refresh(); return; }
+    liveRefresh.contacts.request();
+    liveRefresh.summary.request();
+  });
   useShellAction<{ search?: string } | undefined>(CRM_UI_EVENTS.setSearch, (detail) => setParams((current) => ({ ...current, search: detail?.search ?? "", page: 1 })));
   useShellAction<{ status?: CrmContactStatus | null } | undefined>(CRM_UI_EVENTS.selectSegment, (detail) => {
     setDebouncedSearch(params.search?.trim() ?? "");

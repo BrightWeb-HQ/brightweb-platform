@@ -388,6 +388,7 @@ export const tables = {
 };
 
 export const rpcResults = {
+  current_profile_id: PROFILE_ID,
   current_global_role: "admin",
   get_tasks_dashboard: {
     total: 3,
@@ -398,6 +399,7 @@ export const rpcResults = {
     tasks: [projectTasks[0], projectTasks[2], projectTasks[1]],
     attention_tasks: [projectTasks[2], projectTasks[0], projectTasks[1]],
   },
+  get_project_activity: { total: 0, items: [] },
   log_app_activity_event: null,
   get_project_client_access_summary: [],
   get_project_access_configuration: { mode: "hidden", organizations: [] },

@@ -814,6 +814,16 @@ async function hydrateProjectActivityRows(
   });
 }
 
+const PROJECT_ACTIVITY_RPC = "get_project_activity";
+
+type ProjectActivityRows = { rows: ActivityEventRow[]; total: number };
+
+function isMissingProjectActivityRpc(error: { code?: string; message?: string }) {
+  // PostgREST reports an unknown function as PGRST202; PostgreSQL as 42883.
+  if (error.code !== "PGRST202" && error.code !== "42883") return false;
+  return (error.message ?? "").includes(PROJECT_ACTIVITY_RPC);
+}
+
 export async function queryProjectActivity(
   supabase: SupabaseClient,
   projectId: string,
@@ -821,8 +831,47 @@ export async function queryProjectActivity(
 ): Promise<ProjectActivityPage> {
   const page = Math.max(1, Math.floor(query.page ?? 1));
   const pageSize = Math.min(100, Math.max(1, Math.floor(query.pageSize ?? 50)));
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const { rows, total } = await readProjectActivityRows(supabase, projectId, (page - 1) * pageSize, pageSize);
+
+  return {
+    items: await hydrateProjectActivityRows(supabase, rows),
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+async function readProjectActivityRows(
+  supabase: SupabaseClient,
+  projectId: string,
+  offset: number,
+  limit: number,
+): Promise<ProjectActivityRows> {
+  const { data, error } = await supabase.rpc(PROJECT_ACTIVITY_RPC, {
+    p_project_id: projectId,
+    p_limit: limit,
+    p_offset: offset,
+  });
+  if (error) {
+    // This package can be deployed before its database migration is applied.
+    if (isMissingProjectActivityRpc(error)) {
+      return readProjectActivityRowsFromTable(supabase, projectId, offset, limit);
+    }
+    throw new Error(error.message);
+  }
+
+  const result = data as { items?: ActivityEventRow[]; total?: number } | null;
+  return { rows: result?.items ?? [], total: result?.total ?? 0 };
+}
+
+async function readProjectActivityRowsFromTable(
+  supabase: SupabaseClient,
+  projectId: string,
+  from: number,
+  limit: number,
+): Promise<ProjectActivityRows> {
+  const to = from + limit - 1;
   const columns = "id, created_at, event_type, summary, payload, actor_profile_id";
 
   // Activity can identify a project through the canonical payload or the legacy
@@ -874,13 +923,7 @@ export async function queryProjectActivity(
       - (overlappingEvents.count ?? 0),
   );
 
-  return {
-    items: await hydrateProjectActivityRows(supabase, rows),
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  };
+  return { rows, total };
 }
 
 export async function listProjectActivity(
@@ -986,7 +1029,8 @@ export async function createProjectOrganization(supabase: SupabaseClient, input:
   return data;
 }
 
-export async function updateProject(supabase: SupabaseClient, projectId: string, input: UpdateProjectInput) {
+/** @internal Write half of updateProject, for callers that load the dashboard themselves. */
+export async function applyProjectUpdate(supabase: SupabaseClient, projectId: string, input: UpdateProjectInput): Promise<void> {
   const payload: Record<string, unknown> = {};
   const cancellationReason = input.cancellationReason?.trim() || null;
 
@@ -1035,6 +1079,10 @@ export async function updateProject(supabase: SupabaseClient, projectId: string,
 
   if (error) throw new Error(error.message);
   await syncProjectHealth(supabase, projectId);
+}
+
+export async function updateProject(supabase: SupabaseClient, projectId: string, input: UpdateProjectInput) {
+  await applyProjectUpdate(supabase, projectId, input);
   return getProjectDashboard(supabase, projectId);
 }
 
@@ -1241,12 +1289,13 @@ export async function createProjectTask(supabase: SupabaseClient, projectId: str
   return normalizeTaskRow(record);
 }
 
-export async function updateProjectTask(
+/** @internal Write half of updateProjectTask, for callers that load the dashboard themselves. */
+export async function applyProjectTaskUpdate(
   supabase: SupabaseClient,
   projectId: string,
   taskId: string,
   input: UpdateProjectTaskInput,
-) {
+): Promise<void> {
   if (typeof input.startDate !== "undefined" || typeof input.dueDate !== "undefined") {
     const { data: currentDates, error: currentDatesError } = await supabase
       .from("project_tasks")
@@ -1306,10 +1355,20 @@ export async function updateProjectTask(
 
   if (error) throw new Error(error.message);
   await syncProjectHealth(supabase, projectId);
+}
+
+export async function updateProjectTask(
+  supabase: SupabaseClient,
+  projectId: string,
+  taskId: string,
+  input: UpdateProjectTaskInput,
+) {
+  await applyProjectTaskUpdate(supabase, projectId, taskId, input);
   return listProjectTasks(supabase, projectId);
 }
 
-export async function createProjectMilestone(supabase: SupabaseClient, projectId: string, input: CreateProjectMilestoneInput) {
+/** @internal Write half of createProjectMilestone, for callers that load the dashboard themselves. */
+export async function insertProjectMilestone(supabase: SupabaseClient, projectId: string, input: CreateProjectMilestoneInput): Promise<void> {
   const position = await nextPosition(supabase, "project_milestones", projectId);
 
   const { error } = await supabase
@@ -1325,15 +1384,20 @@ export async function createProjectMilestone(supabase: SupabaseClient, projectId
 
   if (error) throw new Error(error.message);
   await syncProjectHealth(supabase, projectId);
+}
+
+export async function createProjectMilestone(supabase: SupabaseClient, projectId: string, input: CreateProjectMilestoneInput) {
+  await insertProjectMilestone(supabase, projectId, input);
   return listProjectMilestones(supabase, projectId);
 }
 
-export async function updateProjectMilestone(
+/** @internal Write half of updateProjectMilestone, for callers that load the dashboard themselves. */
+export async function applyProjectMilestoneUpdate(
   supabase: SupabaseClient,
   projectId: string,
   milestoneId: string,
   input: UpdateProjectMilestoneInput,
-) {
+): Promise<void> {
   const payload: Record<string, unknown> = {};
 
   if (typeof input.title === "string") payload.title = input.title.trim();
@@ -1351,10 +1415,20 @@ export async function updateProjectMilestone(
 
   if (error) throw new Error(error.message);
   await syncProjectHealth(supabase, projectId);
+}
+
+export async function updateProjectMilestone(
+  supabase: SupabaseClient,
+  projectId: string,
+  milestoneId: string,
+  input: UpdateProjectMilestoneInput,
+) {
+  await applyProjectMilestoneUpdate(supabase, projectId, milestoneId, input);
   return listProjectMilestones(supabase, projectId);
 }
 
-export async function deleteProjectMilestone(supabase: SupabaseClient, projectId: string, milestoneId: string) {
+/** @internal Write half of deleteProjectMilestone, for callers that load the dashboard themselves. */
+export async function removeProjectMilestone(supabase: SupabaseClient, projectId: string, milestoneId: string): Promise<void> {
   const { data: deletedRows, error } = await supabase
     .from("project_milestones")
     .delete()
@@ -1365,6 +1439,10 @@ export async function deleteProjectMilestone(supabase: SupabaseClient, projectId
   if (error) throw new Error(error.message);
   if (!deletedRows?.some((row) => row.id === milestoneId)) throw new Error("Meta não encontrada.");
   await syncProjectHealth(supabase, projectId);
+}
+
+export async function deleteProjectMilestone(supabase: SupabaseClient, projectId: string, milestoneId: string) {
+  await removeProjectMilestone(supabase, projectId, milestoneId);
   return listProjectMilestones(supabase, projectId);
 }
 
@@ -1451,7 +1529,8 @@ export async function updateProjectLink(
   return listProjectLinks(supabase, projectId);
 }
 
-export async function deleteProjectTask(supabase: SupabaseClient, projectId: string, taskId: string) {
+/** @internal Write half of deleteProjectTask, for callers that load the dashboard themselves. */
+export async function removeProjectTask(supabase: SupabaseClient, projectId: string, taskId: string): Promise<void> {
   const { data: deletedRows, error } = await supabase
     .from("project_tasks")
     .delete()
@@ -1462,6 +1541,10 @@ export async function deleteProjectTask(supabase: SupabaseClient, projectId: str
   if (error) throw new Error(error.message);
   if (!deletedRows?.some((row) => row.id === taskId)) throw new Error("Tarefa não encontrada.");
   await syncProjectHealth(supabase, projectId);
+}
+
+export async function deleteProjectTask(supabase: SupabaseClient, projectId: string, taskId: string) {
+  await removeProjectTask(supabase, projectId, taskId);
   return listProjectTasks(supabase, projectId);
 }
 

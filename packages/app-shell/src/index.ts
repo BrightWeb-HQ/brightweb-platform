@@ -70,6 +70,7 @@ export {
   useShellActionsRegistry,
 } from "./lib/shell-actions";
 export type { ShellActionsProviderProps } from "./lib/shell-actions";
+export { useShellNavigate } from "./lib/navigation";
 export { ShellActionRegistry } from "./lib/shell-action-registry";
 export type { ShellActionAliases, ShellActionHandler } from "./lib/shell-action-registry";
 export { MobileNav } from "./components/mobile-nav";

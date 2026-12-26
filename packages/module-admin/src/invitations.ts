@@ -34,6 +34,18 @@ export type AdminUserInvitationDetails = {
   acceptedByProfileId?: string | null;
 };
 
+/** The fields the admin page shows for an invitation to one organization. */
+export type AdminOrganizationInvitation = {
+  id: string;
+  email: string;
+  role: "admin" | "member";
+  status: AdminUserInvitation["status"];
+  createdAt: string;
+  expiresAt: string;
+  organizationId: string;
+  organizationName: string;
+};
+
 function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
 }
@@ -62,9 +74,13 @@ function normalizeInvitation(raw: Record<string, unknown>): AdminUserInvitation 
   };
 }
 
+function isMissingTableError(error: { code?: string } | null): boolean {
+  return error?.code === "42P01" || error?.code === "PGRST205";
+}
+
 function isMissingSchemaError(error: { code?: string; message?: string } | null): boolean {
   const message = (error?.message ?? "").toLowerCase();
-  return error?.code === "42P01" || error?.code === "PGRST205"
+  return isMissingTableError(error)
     || (message.includes("admin_user_invitations")
       && (message.includes("does not exist") || message.includes("could not find the table")));
 }
@@ -181,6 +197,89 @@ export async function listAdminUserInvitations(supabase: SupabaseClient): Promis
     .order("created_at", { ascending: false }).limit(50);
   if (error) throwInviteError(error);
   return ((data ?? []) as Array<Record<string, unknown>>).map(normalizeInvitation);
+}
+
+/** Above this many rows nothing is returned, so callers never see a silently shortened list. */
+export const ADMIN_ORGANIZATION_INVITATIONS_MAX = 5_000;
+const ORGANIZATION_INVITATIONS_PAGE_SIZE = 1_000;
+// 5 pages at PostgREST's default 1,000 row cap; a project with a lower cap gives up instead of looping.
+const ORGANIZATION_INVITATIONS_MAX_QUERIES = 5;
+
+type OrganizationInvitationRow = {
+  id: string;
+  organization_id: string;
+  invited_email: string;
+  role: string;
+  status: string;
+  expires_at: string;
+  created_at: string;
+  organizations: { name: string; created_at: string } | null;
+};
+
+function compareNewestFirst(left: string, right: string): number {
+  // Date only keeps milliseconds; the text settles rows created within the same one.
+  return Date.parse(right) - Date.parse(left) || (left < right ? 1 : left > right ? -1 : 0);
+}
+
+/**
+ * Reads the invitations of every organization with one query per 1,000 rows.
+ * Uses the service role, so callers must have checked for a global admin first.
+ *
+ * Returns null when the complete list cannot be returned: the Organizations
+ * tables are not installed, or there are more than ADMIN_ORGANIZATION_INVITATIONS_MAX.
+ */
+export async function listAdminOrganizationInvitations(
+  supabase: SupabaseClient,
+): Promise<AdminOrganizationInvitation[] | null> {
+  const rows: OrganizationInvitationRow[] = [];
+  let complete = false;
+  for (let page = 0; page < ORGANIZATION_INVITATIONS_MAX_QUERIES && !complete; page += 1) {
+    let query = supabase.from("organization_invitations")
+      .select(
+        "id, organization_id, invited_email, role, status, expires_at, created_at, organizations(name, created_at)",
+        { count: "exact" },
+      );
+    // Continue after the last row read, so rows added meanwhile cannot shift a page.
+    const last = rows.at(-1);
+    if (last) {
+      query = query.or(`created_at.lt."${last.created_at}",and(created_at.eq."${last.created_at}",id.lt.${last.id})`);
+    }
+    const { data, error, count } = await query
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(ORGANIZATION_INVITATIONS_PAGE_SIZE)
+      .overrideTypes<OrganizationInvitationRow[], { merge: false }>();
+    if (error) {
+      if (isMissingTableError(error)) return null;
+      throw new Error(error.message);
+    }
+    if (count === null || rows.length + count > ADMIN_ORGANIZATION_INVITATIONS_MAX) return null;
+    rows.push(...data);
+    complete = data.length >= count;
+    if (data.length === 0) break;
+  }
+  if (!complete) return null;
+
+  // Newest organization first, then its newest invitation: the order the page
+  // relies on to settle invitations created at the same moment.
+  return rows
+    .sort((left, right) =>
+      compareNewestFirst(left.organizations?.created_at ?? "", right.organizations?.created_at ?? "")
+      || (left.organization_id < right.organization_id ? -1 : left.organization_id > right.organization_id ? 1 : 0)
+      || compareNewestFirst(left.created_at, right.created_at))
+    .map((row) => {
+      const status = normalizeStatus(row.status);
+      return {
+        id: row.id,
+        email: normalizeEmail(row.invited_email),
+        role: row.role === "admin" ? "admin" : "member",
+        status: status === "pending" && isInvitationExpired(row.expires_at) ? "expired" : status,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+        organizationId: row.organization_id,
+        organizationName: row.organizations?.name ?? "",
+      };
+    });
 }
 
 export async function getAdminUserInvitationDetails(

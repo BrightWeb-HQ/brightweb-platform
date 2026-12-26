@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   subscribeToAppActivityEvents,
   type AppActivityRealtimePayload,
 } from "@brightweblabs/infra/realtime";
+import {
+  createRefreshScheduler,
+  type RefreshScheduler,
+  type RefreshSchedulerOptions,
+} from "@brightweblabs/infra/request-observability";
 import {
   DASHBOARD_EVENTS,
   mergeDashboardRefreshEventDetails,
@@ -153,56 +158,72 @@ export function ShellRealtimeBridge({
   const projectPayloadsRef = useRef<AppActivityRealtimePayload[]>([]);
   const dashboardDetailRef = useRef<DashboardRefreshEventDetail | null>(null);
 
+  const schedulersRef = useRef<RefreshScheduler[]>([]);
+  const routeRefreshDoneRef = useRef<(() => void) | null>(null);
+  const [isRouteRefreshing, startRouteRefresh] = useTransition();
+
+  // router.refresh() returns nothing; its transition ends once the new data shows.
   useEffect(() => {
+    if (isRouteRefreshing) return;
+    routeRefreshDoneRef.current?.();
+    routeRefreshDoneRef.current = null;
+  });
+
+  useEffect(() => {
+    if (pathnameRef.current === pathname) return;
     pathnameRef.current = pathname;
+    for (const scheduler of schedulersRef.current) scheduler.resetInterval();
   }, [pathname]);
 
   useEffect(() => {
     if (!enabled) return;
 
-    const timers = new Map<string, number>();
-    const schedule = (key: string, callback: () => void, delay = 250) => {
-      const current = timers.get(key);
-      if (current !== undefined) window.clearTimeout(current);
-      timers.set(
-        key,
-        window.setTimeout(() => {
-          timers.delete(key);
-          callback();
-        }, delay)
-      );
-    };
+    // Each callback returns false when the current page has nothing to refresh,
+    // so events for other pages never hold back this one.
+    const live = (run: RefreshSchedulerOptions["run"], delayMs = 250) =>
+      createRefreshScheduler({ run, delayMs });
 
-    const scheduleDashboardRefresh = (detail: DashboardRefreshEventDetail) => {
-      dashboardDetailRef.current = mergeDashboardRefreshEventDetails(
-        dashboardDetailRef.current,
-        detail
-      );
-      schedule("dashboard", () => {
+    const refreshRoute = () =>
+      new Promise<void>((resolve) => {
+        routeRefreshDoneRef.current = resolve;
+        startRouteRefresh(() => router.refresh());
+      });
+
+    const schedulers = {
+      notifications: live(() => {
+        window.dispatchEvent(new Event(NOTIFICATIONS_REALTIME_REFRESH_EVENT));
+      }, 100),
+      crm: live(() => {
+        if (pathnameRef.current !== "/crm") return false;
+        dispatchCustomEvent(CRM_REALTIME_REFRESH_EVENT, { source: "realtime" });
+      }),
+      admin: live(() => {
+        if (
+          pathnameRef.current !== "/admin" &&
+          !pathnameRef.current.startsWith("/admin/")
+        )
+          return false;
+        window.dispatchEvent(new Event(ADMIN_REALTIME_REFRESH_EVENT));
+      }),
+      dashboard: live(() => {
         const pending = dashboardDetailRef.current;
         dashboardDetailRef.current = null;
-        if (pathnameRef.current === "/dashboard" && pending) {
-          dispatchCustomEvent(DASHBOARD_EVENTS.refresh, pending);
-        }
-      });
-    };
-
-    const scheduleProjectRefresh = (payload: AppActivityRealtimePayload) => {
-      projectPayloadsRef.current.push(payload);
-      schedule("projects", () => {
+        if (pathnameRef.current !== "/dashboard" || !pending) return false;
+        dispatchCustomEvent(DASHBOARD_EVENTS.refresh, pending);
+      }),
+      projects: live(() => {
         const pending = projectPayloadsRef.current;
         projectPayloadsRef.current = [];
-        if (pending.length === 0) return;
+        if (pending.length === 0) return false;
 
         const route = getProjectRouteContext(pathnameRef.current);
-        if (!route) return;
+        if (!route) return false;
 
         if (route.surface === "portfolio") {
-          if (route.baseHref.startsWith("/account/")) router.refresh();
-          else
-            dispatchCustomEvent(PROJECTS_REALTIME_REFRESH_EVENT, {
-              source: "realtime",
-            });
+          if (route.baseHref.startsWith("/account/")) return refreshRoute();
+          dispatchCustomEvent(PROJECTS_REALTIME_REFRESH_EVENT, {
+            source: "realtime",
+          });
           return;
         }
 
@@ -210,7 +231,7 @@ export function ShellRealtimeBridge({
           pending,
           route.projectId
         );
-        if (routePayloads.length === 0) return;
+        if (routePayloads.length === 0) return false;
 
         if (
           routePayloads.some(
@@ -222,8 +243,27 @@ export function ShellRealtimeBridge({
           router.replace(route.baseHref);
           return;
         }
-        router.refresh();
-      });
+        return refreshRoute();
+      }),
+    };
+    schedulersRef.current = Object.values(schedulers);
+    const cancelRefreshes = () => {
+      for (const scheduler of Object.values(schedulers)) scheduler.cancel();
+      projectPayloadsRef.current = [];
+      dashboardDetailRef.current = null;
+    };
+
+    const scheduleDashboardRefresh = (detail: DashboardRefreshEventDetail) => {
+      dashboardDetailRef.current = mergeDashboardRefreshEventDetails(
+        dashboardDetailRef.current,
+        detail
+      );
+      schedulers.dashboard.request();
+    };
+
+    const scheduleProjectRefresh = (payload: AppActivityRealtimePayload) => {
+      projectPayloadsRef.current.push(payload);
+      schedulers.projects.request();
     };
 
     document.documentElement.dataset.brightwebRealtimeStatus = "CONNECTING";
@@ -251,25 +291,11 @@ export function ShellRealtimeBridge({
         dispatchCustomEvent(APP_ACTIVITY_REALTIME_EVENT, payload);
 
         if (viewer.isStaff) {
-          schedule(
-            "notifications",
-            () => {
-              window.dispatchEvent(
-                new Event(NOTIFICATIONS_REALTIME_REFRESH_EVENT)
-              );
-            },
-            100
-          );
+          schedulers.notifications.request();
         }
 
         if (payload.new.domain === "crm" && viewer.isStaff) {
-          schedule("crm", () => {
-            if (pathnameRef.current === "/crm") {
-              dispatchCustomEvent(CRM_REALTIME_REFRESH_EVENT, {
-                source: "realtime",
-              });
-            }
-          });
+          schedulers.crm.request();
           scheduleDashboardRefresh({
             source: "realtime",
             domain: "crm",
@@ -279,14 +305,7 @@ export function ShellRealtimeBridge({
         }
 
         if (payload.new.domain === "admin" && viewer.isAdmin) {
-          schedule("admin", () => {
-            if (
-              pathnameRef.current === "/admin" ||
-              pathnameRef.current.startsWith("/admin/")
-            ) {
-              window.dispatchEvent(new Event(ADMIN_REALTIME_REFRESH_EVENT));
-            }
-          });
+          schedulers.admin.request();
         }
 
         if (payload.new.domain === "projects") {
@@ -304,7 +323,10 @@ export function ShellRealtimeBridge({
       onAuth: (state) => {
         document.documentElement.dataset.brightwebRealtimeAuth = state;
         // A sign-out in another tab invalidates the mounted viewer and its channels.
-        if (state === "NO_SESSION") window.location.replace("/login");
+        if (state === "NO_SESSION") {
+          cancelRefreshes();
+          window.location.replace("/login");
+        }
       },
       onStatus: (status, error) => {
         document.documentElement.dataset.brightwebRealtimeStatus = status;
@@ -317,10 +339,8 @@ export function ShellRealtimeBridge({
 
     return () => {
       unsubscribe();
-      for (const timer of timers.values()) window.clearTimeout(timer);
-      timers.clear();
-      projectPayloadsRef.current = [];
-      dashboardDetailRef.current = null;
+      cancelRefreshes();
+      schedulersRef.current = [];
     };
   }, [enabled, router, viewer.isAdmin, viewer.isStaff, viewer.profileId]);
 

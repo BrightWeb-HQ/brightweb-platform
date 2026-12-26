@@ -3,6 +3,8 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 import {
   expandCampaignRecipients,
+  promoteScheduledCampaign,
+  sendCampaignNow,
   sendTestEmail,
 } from "../packages/module-marketing/src/campaigns";
 import { previewSegment } from "../packages/module-marketing/src/segments";
@@ -22,6 +24,8 @@ import {
 type Row = Record<string, any>;
 type Tables = Record<string, Row[]>;
 
+const POSTGREST_MAX_ROWS = 1000;
+
 function valueMatches(row: Row, filter: [string, string, unknown]) {
   const [operator, key, expected] = filter;
   if (operator === "eq") return row[key] === expected;
@@ -30,6 +34,10 @@ function valueMatches(row: Row, filter: [string, string, unknown]) {
   if (operator === "gte") return row[key] != null && row[key] >= (expected as string | number);
   if (operator === "gt") return row[key] != null && row[key] > (expected as string | number);
   if (operator === "not-null") return row[key] != null;
+  if (operator === "or") {
+    assert.equal(expected, "status.in.(queued,sending),and(status.eq.failed,attempt_count.lt.3)");
+    return ["queued", "sending"].includes(row.status) || (row.status === "failed" && row.attempt_count < 3);
+  }
   return true;
 }
 
@@ -127,6 +135,11 @@ class FakeQuery implements PromiseLike<any> {
     return this;
   }
 
+  or(filters: string) {
+    this.filters.push(["or", "", filters]);
+    return this;
+  }
+
   order(key: string, options?: { ascending?: boolean }) {
     this.orders.push({ key, ascending: options?.ascending !== false });
     return this;
@@ -174,9 +187,11 @@ class FakeQuery implements PromiseLike<any> {
       const end = this.rangeEnd == null
         ? (this.limitValue ?? Number.POSITIVE_INFINITY)
         : this.rangeEnd + 1;
-      const rows = this.matchingRows().slice(this.rangeStart, end);
+      const matching = this.matchingRows();
+      // PostgREST caps every response, while an exact count still covers all matching rows.
+      const rows = matching.slice(this.rangeStart, Math.min(end, this.rangeStart + POSTGREST_MAX_ROWS));
       if (this.countMode) {
-        return { data: this.head ? null : rows, count: rows.length, error: null };
+        return { data: this.head ? null : rows, count: matching.length, error: null };
       }
       if (this.wantsSingle || this.wantsMaybeSingle) {
         return { data: rows[0] ?? null, error: null };
@@ -269,7 +284,7 @@ function fakeSupabase(tables: Tables, options: {
     },
     async rpc(name: string, args: Record<string, unknown>) {
       // An app that has not applied the migration yet: exercises the paged fallback.
-      if (name === "preview_marketing_segment") {
+      if (["preview_marketing_segment", "expand_marketing_campaign_recipients", "send_marketing_campaign"].includes(name)) {
         return { data: null, error: { code: "PGRST202", message: "Function not found" } };
       }
       if (name === "process_marketing_resend_webhook") {
@@ -655,6 +670,115 @@ test("workflow activity scan matches real CRM and project status rows with a key
   );
 });
 
+const deletedContactError = {
+  code: "23503",
+  message: 'insert or update on table "marketing_workflow_runs" violates foreign key constraint "marketing_workflow_runs_contact_id_fkey"',
+};
+
+function statusScanFixture(events: Row[]) {
+  const tables: Tables = {
+    marketing_worker_cursors: [],
+    app_activity_events: events.map((event, index) => ({
+      id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+      created_at: `2026-07-25T12:0${index}:00.000Z`,
+      ...event,
+    })),
+    marketing_workflows: [
+      { id: "crm-workflow", status: "active", trigger_type: "crm_status_changed", trigger_config: {} },
+      { id: "project-workflow", status: "active", trigger_type: "project_status_changed", trigger_config: {} },
+    ],
+    marketing_workflow_runs: [],
+    projects: [{ id: "project-1", organization_id: "organization-1" }],
+    crm_contacts: [
+      { id: "contact-kept", organization_id: null },
+      { id: "contact-project", organization_id: "organization-1", created_at: "2026-01-01T00:00:00.000Z" },
+    ],
+  };
+  const base = fakeSupabase(tables);
+  // Runs before each workflow run insert, then enforces the real contact foreign key.
+  const control: { beforeInsert?: (contactId: string) => Row | void } = {};
+  const supabase = {
+    ...base,
+    from(table: string) {
+      const query = base.from(table);
+      if (table !== "marketing_workflow_runs") return query;
+      const upsert = query.upsert.bind(query);
+      query.upsert = ((rows: Row[], options?: { ignoreDuplicates?: boolean }) => {
+        const contactId = rows[0]!.contact_id;
+        const error = control.beforeInsert?.(contactId)
+          ?? (tables.crm_contacts.some((contact) => contact.id === contactId) ? null : deletedContactError);
+        return error ? { select: async () => ({ data: null, error }) } : upsert(rows, options);
+      }) as typeof query.upsert;
+      return query;
+    },
+  };
+  return { tables, supabase, control };
+}
+
+function crmStatusEvent(contactId: string): Row {
+  return {
+    domain: "crm",
+    event_type: "crm_contact_status_changed",
+    entity_table: "crm_contacts",
+    entity_id: contactId,
+    payload: { contact_id: contactId, changes: { status: { from: "lead", to: "customer" } } },
+  };
+}
+
+function projectStatusEvent(payload: Row = {}): Row {
+  return {
+    domain: "projects",
+    event_type: "project_status_changed",
+    entity_table: "projects",
+    entity_id: "project-1",
+    payload: { project_id: "project-1", new_status: "active", ...payload },
+  };
+}
+
+test("workflow activity scan skips events for deleted contacts and still runs later ones", async () => {
+  const { tables, supabase } = statusScanFixture([
+    crmStatusEvent("contact-deleted"),
+    projectStatusEvent({ contact_id: "contact-deleted" }),
+    crmStatusEvent("contact-kept"),
+  ]);
+
+  assert.deepEqual(await scanActivityTriggers(supabase), { scanned: 3, enqueued: 1 });
+  assert.deepEqual(tables.marketing_workflow_runs.map((row) => row.contact_id), ["contact-kept"]);
+  assert.equal(tables.marketing_worker_cursors[0]?.cursor_id, tables.app_activity_events[2]!.id);
+});
+
+test("workflow activity scan survives a contact deleted between lookup and insert", async () => {
+  const { tables, supabase, control } = statusScanFixture([projectStatusEvent(), crmStatusEvent("contact-kept")]);
+  control.beforeInsert = (contactId) => {
+    if (contactId === "contact-project") {
+      tables.crm_contacts = tables.crm_contacts.filter((contact) => contact.id !== contactId);
+    }
+  };
+
+  assert.deepEqual(await scanActivityTriggers(supabase), { scanned: 2, enqueued: 1 });
+  assert.deepEqual(tables.marketing_workflow_runs.map((row) => row.contact_id), ["contact-kept"]);
+});
+
+test("workflow activity scan keeps its place when a run fails to save for any other reason", async () => {
+  for (const failure of [
+    { code: "57014", message: "canceling statement due to statement timeout" },
+    { message: "fetch failed" },
+    // The workflow, not the contact, disappeared: other matching workflows still need this event.
+    {
+      code: "23503",
+      message: 'insert or update on table "marketing_workflow_runs" violates foreign key constraint "marketing_workflow_runs_workflow_id_fkey"',
+    },
+  ]) {
+    const { tables, supabase, control } = statusScanFixture([crmStatusEvent("contact-kept")]);
+    control.beforeInsert = () => failure;
+    await assert.rejects(scanActivityTriggers(supabase), { message: failure.message });
+    assert.deepEqual(tables.marketing_worker_cursors, []);
+
+    control.beforeInsert = undefined;
+    assert.deepEqual(await scanActivityTriggers(supabase), { scanned: 1, enqueued: 1 });
+  }
+});
+
 test("workflow send does not repeat after a crash left the run position stale", async () => {
   const tables: Tables = {
     marketing_workflows: [{ id: "workflow-1", status: "active" }],
@@ -939,6 +1063,38 @@ test("segment preview combines topic, engagement, and suppression filters", asyn
   }]);
 });
 
+test("sending and scheduled promotion each use one database call", async () => {
+  const calls: unknown[] = [];
+  let response: { data: unknown; error: unknown } = { data: [campaign({ status: "sending" })], error: null };
+  const supabase = {
+    from: () => assert.fail("must not download the audience"),
+    rpc: async (...args: unknown[]) => {
+      calls.push(args);
+      return response;
+    },
+  };
+
+  assert.equal((await sendCampaignNow(supabase, "campaign-1")).status, "sending");
+  assert.equal(await promoteScheduledCampaign(supabase, "campaign-1", "2026-07-25T13:00:00.000Z"), true);
+  response = { data: [], error: null };
+  assert.equal(await promoteScheduledCampaign(supabase, "campaign-1", "2026-07-25T13:00:00.000Z"), false);
+  response = { data: [{ total: 3, queued: 2, suppressed: 1 }], error: null };
+  assert.deepEqual(await expandCampaignRecipients(supabase, "campaign-1"), { total: 3, queued: 2, suppressed: 1 });
+  assert.deepEqual(calls, [
+    ["send_marketing_campaign", { p_campaign_id: "campaign-1" }],
+    ["send_marketing_campaign", { p_campaign_id: "campaign-1", p_due_at: "2026-07-25T13:00:00.000Z" }],
+    ["send_marketing_campaign", { p_campaign_id: "campaign-1", p_due_at: "2026-07-25T13:00:00.000Z" }],
+    ["expand_marketing_campaign_recipients", { p_campaign_id: "campaign-1" }],
+  ]);
+
+  response = { data: null, error: { code: "P0001", message: "Only draft or scheduled campaigns can be sent." } };
+  await assert.rejects(sendCampaignNow(supabase, "campaign-1"), { message: "Only draft or scheduled campaigns can be sent." });
+  const refusal = "Segment engagement window must be between 1 and 3650 days.";
+  response = { data: null, error: { code: "P0001", message: refusal } };
+  await assert.rejects(sendCampaignNow(supabase, "campaign-1"), { message: refusal });
+  await assert.rejects(promoteScheduledCampaign(supabase, "campaign-1", "2026-07-25T13:00:00.000Z"), { message: refusal });
+});
+
 test("segment preview reads the count and sample from one database call", async () => {
   const calls: unknown[] = [];
   const sample = [{ id: "contact-1", email: "one@example.com", name: "Ana Silva" }];
@@ -1130,6 +1286,126 @@ test("worker claims once and records fake sender sent/failed outcomes", async ()
   assert.equal(tables.marketing_campaigns[0]?.status, "sending");
   assert.equal(tables.marketing_campaigns[0]?.sent_count, 1);
   assert.equal(tables.marketing_campaigns[0]?.failed_count, 1);
+});
+
+function largeCampaign(statuses: Array<[count: number, status: string, attemptCount: number]>) {
+  const recipients = statuses.flatMap(([count, status, attemptCount]) =>
+    Array.from({ length: count }, () => ({ status, attempt_count: attemptCount })));
+  const tables: Tables = {
+    marketing_campaigns: [{
+      id: "campaign-1",
+      topic_id: "topic-1",
+      status: "sending",
+      batch_size: 100,
+      rate_per_minute: null,
+      sent_count: 0,
+      failed_count: 0,
+      updated_at: "2026-07-25T11:59:00.000Z",
+    }],
+    marketing_campaign_recipients: recipients.map((recipient, index) => ({
+      id: `recipient-${index}`,
+      campaign_id: "campaign-1",
+      contact_id: `contact-${index}`,
+      email: `person-${index}@example.com`,
+      // Not due yet, so the worker has nothing to claim and only refreshes the campaign.
+      next_attempt_at: recipient.status === "sent" ? null : "2026-07-25T13:00:00.000Z",
+      updated_at: "2026-07-25T12:00:00.000Z",
+      ...recipient,
+    })),
+  };
+  return { tables, campaign: tables.marketing_campaigns[0]! };
+}
+
+const idleWorker = {
+  sender: {
+    sendOne: async () => assert.fail("nothing is due"),
+    sendBatch: async () => assert.fail("nothing is due"),
+  },
+  now: () => new Date("2026-07-25T12:00:00.000Z"),
+};
+
+test("worker keeps a large campaign sending while anyone is still waiting past the first 1,000 rows", async () => {
+  for (const waiting of [["queued", 0], ["sending", 1], ["failed", 2]] as const) {
+    const { tables, campaign } = largeCampaign([[1500, "sent", 1], [1, ...waiting]]);
+    await runMarketingWorker({ supabase: fakeSupabase(tables), ...idleWorker });
+    assert.equal(campaign.status, "sending", waiting[0]);
+    assert.equal(campaign.sent_count, 1500);
+    assert.equal(campaign.failed_count, waiting[0] === "failed" ? 1 : 0);
+  }
+});
+
+test("worker finishes a large campaign with exact totals once nobody is waiting", async () => {
+  const { tables, campaign } = largeCampaign([[1500, "sent", 1], [1200, "failed", 3], [5, "suppressed", 0]]);
+  await runMarketingWorker({ supabase: fakeSupabase(tables), ...idleWorker });
+  assert.equal(campaign.status, "sent");
+  assert.equal(campaign.sent_count, 1500);
+  assert.equal(campaign.failed_count, 1200);
+});
+
+// Runs `change` right after the campaign's Nth recipient query, as another worker or user would.
+function withConcurrentChange(tables: Tables, afterQuery: number, change: () => void) {
+  const base = fakeSupabase(tables);
+  let queries = 0;
+  return {
+    ...base,
+    from(table: string) {
+      const query = base.from(table);
+      if (table !== "marketing_campaign_recipients") return query;
+      const run = query.then.bind(query);
+      query.then = ((resolve: any, reject: any) => run((result: any) => {
+        queries += 1;
+        if (queries === afterQuery) change();
+        return result;
+      }).then(resolve, reject)) as typeof query.then;
+      return query;
+    },
+  };
+}
+
+test("worker does not finish a campaign whose failures are retried during the check", async () => {
+  for (const afterQuery of [1, 2, 3]) {
+    const { tables, campaign } = largeCampaign([[2, "sent", 1], [1, "failed", 3]]);
+    // What retryCampaignFailures does: requeue the rows, then touch the campaign.
+    const supabase = withConcurrentChange(tables, afterQuery, () => {
+      Object.assign(tables.marketing_campaign_recipients[2]!, { status: "queued" });
+      Object.assign(campaign, { status: "sending", failed_count: 0, updated_at: "2026-07-25T12:00:01.000Z" });
+    });
+    await runMarketingWorker({ supabase, ...idleWorker });
+    assert.equal(campaign.status, "sending", `retried after query ${afterQuery}`);
+  }
+});
+
+test("worker counts deliveries another worker finishes during the check", async () => {
+  const { tables, campaign } = largeCampaign([[2, "sent", 1], [1, "sending", 1]]);
+  const supabase = withConcurrentChange(tables, 1, () => {
+    Object.assign(tables.marketing_campaign_recipients[2]!, { status: "sent" });
+  });
+  await runMarketingWorker({ supabase, ...idleWorker });
+  assert.equal(campaign.status, "sending");
+
+  await runMarketingWorker({ supabase, ...idleWorker });
+  assert.equal(campaign.status, "sent");
+  assert.equal(campaign.sent_count, 3);
+});
+
+test("worker leaves a campaign sending when its recipients cannot be counted", async () => {
+  const { tables, campaign } = largeCampaign([[2, "sent", 1]]);
+  const base = fakeSupabase(tables);
+  const supabase = {
+    ...base,
+    from(table: string) {
+      const query = base.from(table);
+      if (table !== "marketing_campaign_recipients") return query;
+      const run = query.then.bind(query);
+      // A failed HEAD request has no body, so it can arrive with neither a count nor an error.
+      query.then = ((resolve: any, reject: any) => run((result: any) =>
+        ("count" in result ? { ...result, count: null } : result)).then(resolve, reject)) as typeof query.then;
+      return query;
+    },
+  };
+  await assert.rejects(runMarketingWorker({ supabase, ...idleWorker }), /could not be counted/);
+  assert.equal(campaign.status, "sending");
+  assert.equal(campaign.sent_count, 0);
 });
 
 test("worker re-checks consent and suppression after recipients were queued", async () => {

@@ -12,8 +12,8 @@
 //   count queries arrive as HEAD requests and are answered with an empty body and
 //   a real Content-Range. `eq.`, `neq.`, `in.`, and `is.null` filters are applied; all other
 //   operators are ignored (rows pass through), which keeps counts deterministic.
-// - POST/GET /rest/v1/rpc/current_global_role -> "admin" (the only RPC on the
-//   generated app's read path; see packages/core-auth/src/server.ts).
+// - POST/GET /rest/v1/rpc/current_profile_id and current_global_role -> the
+//   signed-in profile and "admin" (see packages/core-auth/src/server.ts).
 // - Anything else -> 404 plus a log line, so contract gaps are diagnosable.
 
 import { createHmac } from "node:crypto";

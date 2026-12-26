@@ -123,6 +123,8 @@ export type CrmStatusTimelineParams = {
 
 export type CrmStatusTimelineData = CrmStatusLog[];
 
+const CONTACT_ID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export type CrmContactsListParams = {
   page?: number;
   pageSize?: number;
@@ -130,6 +132,8 @@ export type CrmContactsListParams = {
   status?: string | null;
   organizationId?: string | null;
   ownerProfileId?: string | null;
+  /** Limits the list to one contact. An unknown or malformed id gives an empty list. */
+  contactId?: string | null;
   sort?: CrmContactSort;
 };
 
@@ -250,6 +254,10 @@ export async function listCrmContacts(
   const to = from + pageSize - 1;
   const search = params.search?.trim() ?? "";
 
+  if (params.contactId && !CONTACT_ID_PATTERN.test(params.contactId)) {
+    return { items: [], page, pageSize, total: 0, totalPages: 1 };
+  }
+
   const contactSelect = params.organizationId
     ? "id, first_name, last_name, email, phone, status, source, owner_id, organization_id, created_at, updated_at, organizations:organizations!crm_contacts_organization_id_fkey(name), crm_contact_organizations!inner(organization_id)"
     : "id, first_name, last_name, email, phone, status, source, owner_id, organization_id, created_at, updated_at, organizations:organizations!crm_contacts_organization_id_fkey(name)";
@@ -287,6 +295,10 @@ export async function listCrmContacts(
 
   if (params.ownerProfileId) {
     query = query.eq("owner_id", params.ownerProfileId);
+  }
+
+  if (params.contactId) {
+    query = query.eq("id", params.contactId);
   }
 
   const { data, error, count } = await query;

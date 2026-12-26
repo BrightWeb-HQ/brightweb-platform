@@ -9,9 +9,11 @@ import type { listAdminUsers } from "./users-data";
 import type {
   AdminInviteRole,
   createAdminUserInvitation,
+  listAdminOrganizationInvitations,
   listAdminUserInvitations,
   revokeAdminUserInvitation,
 } from "./invitations";
+import { ADMIN_INVITATIONS_INCLUDE_HEADER, ADMIN_INVITATIONS_INCLUDE_ORGANIZATIONS } from "./invitations-include";
 import {
   MAX_BULK_OPERATION_IDS,
   publicError,
@@ -197,6 +199,10 @@ type AdminInvitationHttpDependencies = {
   listInvitations: typeof listAdminUserInvitations;
   createInvitation: typeof createAdminUserInvitation;
   revokeInvitation: typeof revokeAdminUserInvitation;
+  /** Optional: without it, or when it returns null, `organizationInvitations` is left out of the response. */
+  listOrganizationInvitations?: typeof listAdminOrganizationInvitations;
+  /** Optional: request headers for app routes that call `GET()` without passing the request. */
+  getRequestHeaders?(): Promise<Pick<Headers, "get">>;
 };
 
 function adminInvitationError(error: unknown): Response {
@@ -242,13 +248,29 @@ function adminInvitationError(error: unknown): Response {
 }
 
 export function createAdminUserInvitationsHandler(dependencies: AdminInvitationHttpDependencies) {
+  const readOrganizationInvitations = async (request?: Request) => {
+    if (!dependencies.listOrganizationInvitations) return null;
+    try {
+      const headers = request?.headers ?? await dependencies.getRequestHeaders?.();
+      if (headers?.get(ADMIN_INVITATIONS_INCLUDE_HEADER) !== ADMIN_INVITATIONS_INCLUDE_ORGANIZATIONS) return null;
+      return await dependencies.listOrganizationInvitations(dependencies.getServiceClient() as never);
+    } catch (error) {
+      // The client reads each organization separately when the field is missing.
+      console.error("[admin.invitations.organizations]", error instanceof Error ? error.message : error);
+      return null;
+    }
+  };
+
   return {
-    GET: async (): Promise<Response> => {
+    GET: async (request?: Request): Promise<Response> => {
       const access = await dependencies.getAccess();
       if (!access.ok) return json(publicError("ACCESS_DENIED", access.error), { status: access.status });
       try {
-        const invitations = await dependencies.listInvitations(dependencies.getServiceClient() as never);
-        return json({ data: invitations });
+        const [invitations, organizationInvitations] = await Promise.all([
+          dependencies.listInvitations(dependencies.getServiceClient() as never),
+          readOrganizationInvitations(request),
+        ]);
+        return json(organizationInvitations ? { data: invitations, organizationInvitations } : { data: invitations });
       } catch (error) {
         return adminInvitationError(error);
       }

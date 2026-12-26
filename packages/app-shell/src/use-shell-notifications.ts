@@ -217,7 +217,8 @@ export function useShellNotifications({
     for (const id of eventIds) pendingDismissalsRef.current.add(id);
     const dismissedIds = new Set(eventIds);
     setNotifications((current) => current.filter((notification) => !dismissedIds.has(notification.id)));
-    setUnreadCount((current) => Math.max(0, current - eventIds.length));
+    // Above 99 the count is a floor, not a total: keep it until the reload below.
+    setUnreadCount((current) => current > 99 ? current : Math.max(0, current - eventIds.length));
     void observedFetch(fetch, endpoint, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },

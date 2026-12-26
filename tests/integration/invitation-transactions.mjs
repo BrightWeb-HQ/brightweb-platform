@@ -1,4 +1,5 @@
 import { checkSessions, checkSessionUpgrade } from "./session-checks.mjs";
+import { checkAdminDirectory } from "./admin-directory-checks.mjs";
 import { checkClientTasks } from "./client-task-checks.mjs";
 import { checkClientTaskMigrationPrerequisites } from "./client-task-prerequisite-checks.mjs";
 import { checkProfileIdentity, checkMembershipIdentity, checkProjectInheritance } from "./identity-checks.mjs";
@@ -17,6 +18,7 @@ import path from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import { checkOrganizationPolicy } from "./organization-policy-checks.mjs";
 import { checkTasksDashboard } from "./projects-dashboard-checks.mjs";
+import { checkProjectActivity } from "./project-activity-checks.mjs";
 import { checkProjects } from "./project-checks.mjs";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
@@ -346,6 +348,7 @@ try {
     },
   );
   await checkSessions({ db, connect, check, identity, waitForLock });
+  await runPolicyChecks((context) => checkAdminDirectory({ ...context, identity }), db);
   await runPolicyChecks(checkOrganizationPolicy, db);
   const crmFolder = path.join(
     root,
@@ -813,6 +816,7 @@ try {
   await checkGeneratedTopologies({ cluster, check, root });
   await checkProjects({ db, connect, check, root });
   await runPolicyChecks(checkTasksDashboard, db);
+  await runPolicyChecks(checkProjectActivity, db);
   await checkProjectInheritance({ db, service, connect, check, identity, assign });
   await checkProjectsRelationships({ db, connect, check, root });
   await checkClientTasks({ db, connect, check, root });

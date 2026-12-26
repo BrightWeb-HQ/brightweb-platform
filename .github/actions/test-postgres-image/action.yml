@@ -1,0 +1,19 @@
+name: Prepare Postgres test image
+description: Load the pinned Postgres test image from cache, or pull it with retries.
+inputs:
+  test-file:
+    description: Test file that pins the image.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Cache Postgres test image
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/bw-test-postgres
+        key: test-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/database/*.mjs', 'scripts/prepare-test-postgres.sh') }}
+    - name: Load or pull Postgres test image
+      shell: bash
+      env:
+        TEST_FILE: ${{ inputs.test-file }}
+      run: bash scripts/prepare-test-postgres.sh "$TEST_FILE" "$HOME/.cache/bw-test-postgres/image.tar"
