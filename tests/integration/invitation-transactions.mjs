@@ -1,4 +1,5 @@
 import { checkSessions, checkSessionUpgrade } from "./session-checks.mjs";
+import { checkAdminDirectory } from "./admin-directory-checks.mjs";
 import { checkClientTasks } from "./client-task-checks.mjs";
 import { checkClientTaskMigrationPrerequisites } from "./client-task-prerequisite-checks.mjs";
 import { checkProfileIdentity, checkMembershipIdentity, checkProjectInheritance } from "./identity-checks.mjs";
@@ -345,6 +346,7 @@ try {
     },
   );
   await checkSessions({ db, connect, check, identity, waitForLock });
+  await checkAdminDirectory({ db, connect, check, identity });
   await runPolicyChecks(checkOrganizationPolicy, db);
   const crmFolder = path.join(
     root,
