@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useShellAction } from "@brightweblabs/app-shell";
+import { useShellAction, useShellNavigate } from "@brightweblabs/app-shell";
 
 import type { CrmContact, CrmContactsListParams, CrmContactsListResult, CrmContactStatusStats, CrmOwnerOption, CrmStatusLog } from "../data";
 import type { CrmContactStatus } from "../server";
@@ -272,17 +272,18 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   };
   const openDelete = (ids: string[]) => { setDeleteTargets(ids); setDeleteDialogOpen(true); };
   const deleteContacts = async (ids: string[]) => { await client.deleteContacts(ids); setSelectedIds([]); setContactDialogOpen(false); await refresh(); };
+  const navigate = useShellNavigate();
   const openOrganizationId = (organizationId: string) => {
     const collectionHref = navigation.organizationsHref ?? "/crm/organizations";
     const href = navigation.organizationHref?.(organizationId) ?? `${collectionHref}?organization=${encodeURIComponent(organizationId)}`;
-    window.location.assign(href);
+    navigate(href);
   };
   const openOrganization = (organization: CrmOrganization) => openOrganizationId(organization.id);
-  const openOrganizations = () => window.location.assign(navigation.organizationsHref ?? "/crm/organizations");
+  const openOrganizations = () => navigate(navigation.organizationsHref ?? "/crm/organizations");
   const createOrganization = () => {
     const url = new URL(navigation.organizationsHref ?? "/crm/organizations", window.location.origin);
     url.searchParams.set("create", "organization");
-    window.location.assign(`${url.pathname}${url.search}${url.hash}`);
+    navigate(url.href);
   };
   const saveOrganization = async (input: CrmOrganizationFormInput, current?: CrmOrganization | null) => {
     const saved = current
