@@ -16,6 +16,18 @@ function clock(t: test.TestContext) {
   // Step, because a single large tick shows every callback the final time.
   return { tick: (ms: number) => { for (let left = ms; left > 0; left -= 50) t.mock.timers.tick(Math.min(50, left)); }, now: () => Date.now() - startedAt };
 }
+function browserGlobals(t: test.TestContext) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: window });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: Object.assign(new EventTarget(), { querySelector: () => null, body: { style: {} } }) });
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument); else Reflect.deleteProperty(globalThis, "document");
+    if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window");
+  });
+  return window;
+}
 const settle = async () => { for (let index = 0; index < 5; index += 1) await Promise.resolve(); };
 
 test("the first live refresh is prompt, a steady stream is limited, and one refresh follows the last event", (t) => {
@@ -89,15 +101,7 @@ test("skipped refreshes, page changes and cancellation leave no wait or timer be
 
 test("the project activity card keeps one request in flight, ignores other projects and shows the last event", async (t) => {
   const time = clock(t);
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
-  const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
-  Object.defineProperty(globalThis, "window", { configurable: true, value: window });
-  Object.defineProperty(globalThis, "document", { configurable: true, value: Object.assign(new EventTarget(), { querySelector: () => null, body: { style: {} } }) });
-  t.after(() => {
-    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument); else Reflect.deleteProperty(globalThis, "document");
-    if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window");
-  });
+  const window = browserGlobals(t);
   const answers: Array<(total: number) => void> = [];
   const client = { queryProjectActivity: () => new Promise((resolve) => answers.push((total) => resolve({ items: [], total }))) };
   const initialActivity: never[] = [];
@@ -126,4 +130,30 @@ test("the project activity card keeps one request in flight, ignores other proje
   await act(async () => renderer.unmount());
   time.tick(10_000);
   assert.equal(answers.length, 2, "leaving the page cancels the pending refresh");
+});
+
+test("a slow page refresh never puts older entries back on the project activity card", async (t) => {
+  clock(t);
+  const window = browserGlobals(t);
+  const entries = (minute: number) => [{ id: String(minute), createdAt: `2026-01-01T00:0${minute}:00Z`, eventType: "task_updated", actorProfileId: null, actorLabel: null, summary: "", payload: {} }];
+  const client = { queryProjectActivity: async () => ({ items: entries(3), total: 3 }) };
+  const page = (projectId: string, minute: number) => React.createElement(ProjectsUiProvider, { client } as never,
+    React.createElement(ProjectActivityCard, { projectId, initialActivity: entries(minute), initialActivityTotal: minute }));
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(page("one", 1)); });
+  const total = () => renderer.root.findByType(ProjectRecentActivity).props.total;
+  const pageRefresh = (projectId: string, minute: number) => act(async () => renderer.update(page(projectId, minute)));
+
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(APP_ACTIVITY_REALTIME_EVENT, { detail: { new: { domain: "projects", payload: { project_id: "one" } } } }));
+    await settle();
+  });
+  assert.equal(total(), 3);
+  await pageRefresh("one", 2);
+  assert.equal(total(), 3, "older server data is ignored");
+  await pageRefresh("one", 4);
+  assert.equal(total(), 4, "newer server data is shown");
+  await pageRefresh("two", 1);
+  assert.equal(total(), 1, "another project always shows its own data");
+  await act(async () => renderer.unmount());
 });

@@ -27,6 +27,10 @@ type ProjectActivityCardProps = {
   initialActivityError?: boolean;
 };
 
+function newestActivityAt(items: ProjectActivityItem[]) {
+  return Math.max(-Infinity, ...items.map((item) => Date.parse(item.createdAt) || 0));
+}
+
 export function ProjectActivityCard({ projectId, initialActivity, initialActivityTotal, initialActivityError = false }: ProjectActivityCardProps) {
   const client = useProjectsUiClient();
   const dictionary = useProjectsUiDictionary();
@@ -38,10 +42,17 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
   const liveRefreshRef = useRef<RefreshScheduler | null>(null);
   const [activity, setActivity] = useState<ProjectActivityItem[]>(initialActivity ?? []);
   const [activityTotal, setActivityTotal] = useState(initialActivityTotal ?? initialActivity?.length ?? 0);
+  const shownRef = useRef({ projectId, items: initialActivity ?? [] });
   const [isLoading, setLoading] = useState(!hasRenderableInitialActivity);
   const [shouldLoad, setShouldLoad] = useState(hasAuthoritativeInitialActivity);
   const [hasError, setHasError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+
+  const showActivity = useCallback((items: ProjectActivityItem[], total: number) => {
+    shownRef.current = { projectId, items };
+    setActivity(items);
+    setActivityTotal(total);
+  }, [projectId]);
 
   const loadPreview = useCallback(async () => {
     if (client.queryProjectActivity) {
@@ -60,12 +71,15 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
 
   useEffect(() => {
     if (!hasAuthoritativeInitialActivity) return;
-    setActivity(initialActivity);
-    setActivityTotal(initialActivityTotal);
+    // A page refresh can finish after a newer live load; never step back to its older entries.
+    const shown = shownRef.current;
+    if (shown.projectId !== projectId || newestActivityAt(initialActivity) >= newestActivityAt(shown.items)) {
+      showActivity(initialActivity, initialActivityTotal);
+    }
     setLoading(false);
     setShouldLoad(true);
     setHasError(false);
-  }, [hasAuthoritativeInitialActivity, initialActivity, initialActivityTotal, projectId]);
+  }, [hasAuthoritativeInitialActivity, initialActivity, initialActivityTotal, projectId, showActivity]);
 
   useEffect(() => {
     if (hasAuthoritativeInitialActivity) return;
@@ -101,8 +115,7 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
         return loadPreview()
           .then((nextActivity) => {
             if (!isCurrent || generation !== requestGenerationRef.current) return;
-            setActivity(nextActivity.items);
-            setActivityTotal(nextActivity.total);
+            showActivity(nextActivity.items, nextActivity.total);
             setHasError(false);
           })
           .catch((error) => {
@@ -129,7 +142,7 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
       liveRefreshRef.current = null;
       window.removeEventListener(APP_ACTIVITY_REALTIME_EVENT, handleRealtimeActivity);
     };
-  }, [loadPreview, projectId]);
+  }, [loadPreview, projectId, showActivity]);
 
   useEffect(() => {
     if (hasAuthoritativeInitialActivity || !shouldLoad) return;
@@ -143,8 +156,7 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
       try {
         const nextActivity = await loadPreview();
         if (!isCurrent || generation !== requestGenerationRef.current) return;
-        setActivity(nextActivity.items);
-        setActivityTotal(nextActivity.total);
+        showActivity(nextActivity.items, nextActivity.total);
       } catch (error) {
         if (!isCurrent || generation !== requestGenerationRef.current) return;
         console.warn("Project activity unavailable:", error);
@@ -158,7 +170,7 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
     return () => {
       isCurrent = false;
     };
-  }, [hasAuthoritativeInitialActivity, loadPreview, shouldLoad, reloadKey]);
+  }, [hasAuthoritativeInitialActivity, loadPreview, shouldLoad, reloadKey, showActivity]);
 
   return (
     <div ref={cardRef} className="self-start">
