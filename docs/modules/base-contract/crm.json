@@ -46,7 +46,7 @@
         "name": "params",
         "type": "CrmContactsListParams",
         "required": false,
-        "description": "Optional page, pageSize, search, status, organizationId, and ownerProfileId filters."
+        "description": "Optional page, pageSize, search, status, organizationId, ownerProfileId, and contactId filters."
       }
     ],
     "outputs": [
@@ -299,6 +299,12 @@
           "type": "string",
           "required": false,
           "description": "Optional owner profile filter."
+        },
+        {
+          "name": "contactId",
+          "type": "string",
+          "required": false,
+          "description": "Optional single contact filter. Unknown or malformed ids return an empty list."
         }
       ],
       "body": [],

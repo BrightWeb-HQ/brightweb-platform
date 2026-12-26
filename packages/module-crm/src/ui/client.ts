@@ -71,6 +71,7 @@ export function createCrmUiClient(
       if (params.status) query.set("status", params.status);
       if (params.organizationId) query.set("organizationId", params.organizationId);
       if (params.ownerProfileId) query.set("ownerProfileId", params.ownerProfileId);
+      if (params.contactId) query.set("contactId", params.contactId);
       if (params.sort) query.set("sort", params.sort);
       return parseCrmContactsResponse(await readPayload(await observedFetch(
         fetcher,
