@@ -85,6 +85,46 @@ export async function checkSessions({ db, connect, check, identity, waitForLock 
     }
   });
 
+  await check('Unread summary is exact to 99, stops at 100 and honors dismissals, seen time, own events and role', async () => {
+    const { profileId } = await identity(), { profileId: actorId } = await identity();
+    await db.query('BEGIN');
+    try {
+      await db.query('DELETE FROM app_activity_events');
+      const role = code => db.query('UPDATE user_role_assignments SET role_code=$2 WHERE profile_id=$1', [profileId, code]);
+      const add = (count, actor = actorId, domain = 'crm') => db.query(`
+        INSERT INTO app_activity_events(domain,event_type,entity_table,summary,actor_profile_id,created_at)
+        SELECT $3,'synthetic','synthetic','Synthetic',$2,now()-interval '1 hour' FROM generate_series(1,$1::int)`, [count, actor, domain]);
+      const summary = async () => (await db.query('SELECT seen_at, unread_count::int AS n FROM current_notification_summary($1)', [profileId])).rows;
+      await role('staff');
+      assert.deepEqual(await summary(), [{ seen_at: null, n: 0 }]);
+      await add(5, profileId);
+      await add(5, actorId, 'admin');
+      assert.equal((await summary())[0].n, 0);
+      for (const [more, expected] of [[1, 1], [98, 99], [1, 100], [1, 100], [500, 100]]) {
+        await add(more);
+        assert.equal((await summary())[0].n, expected);
+      }
+      await db.query(`INSERT INTO user_notification_dismissals(profile_id,activity_event_id)
+        SELECT $1,id FROM app_activity_events WHERE domain='crm' AND actor_profile_id=$2 LIMIT 502`, [profileId, actorId]);
+      assert.equal((await summary())[0].n, 99);
+      await role('client');
+      assert.equal((await summary())[0].n, 0);
+      await role('staff');
+      await db.query("INSERT INTO user_notification_state(profile_id,alerts_seen_at) VALUES($1,now()-interval '30 minutes')", [profileId]);
+      const [seen] = await summary();
+      assert.equal(seen.n, 0);
+      assert.ok(seen.seen_at instanceof Date);
+      for (const denied of ['anon', 'authenticated']) {
+        await db.query('SAVEPOINT denied');
+        await db.query(`SET LOCAL ROLE ${denied}`);
+        await assert.rejects(summary(), error => error.code === '42501');
+        await db.query('ROLLBACK TO denied');
+      }
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
+
   await check('Repeat activity optimization preserves a custom policy restriction', async () => {
     const migration = await readFile(new URL('../../packages/create-bw-app/template/supabase/modules/core/migrations/20261215120340_activity_staff_policy_initplan.sql', import.meta.url), 'utf8');
     await db.query('BEGIN');

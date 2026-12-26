@@ -327,6 +327,20 @@ test("notification menu exposes stable loading, error, empty, unread, and actor 
   assert.match(unread, />CRM</);
 });
 
+test("notification labels stay exact up to 99 and say 99+ once the count is capped", () => {
+  const trigger = (unreadCount: number) => renderToStaticMarkup(h(AlertsMenu, { unreadCount }));
+  const label = (unreadCount: number) => renderToStaticMarkup(h(AlertsMenuContent, { notifications: [], loading: false, unreadCount }));
+
+  assert.match(trigger(1), /aria-label="Alertas, 1 novo"/);
+  assert.match(trigger(99), /aria-label="Alertas, 99 novos"/);
+  assert.match(label(99), />9\+ novas</);
+  // 100 comes from the capped count, larger totals from a database without it.
+  for (const count of [100, 5000]) {
+    assert.match(trigger(count), /aria-label="Alertas, 99\+ novos"/);
+    assert.match(label(count), />99\+ novas</);
+  }
+});
+
 test("toolbar actions invoke registered shell action handlers instead of the window-event fallback", () => {
   const registry = new ShellActionRegistry({ "projects-refresh": "projects:refresh" });
   const invoked: string[] = [];
