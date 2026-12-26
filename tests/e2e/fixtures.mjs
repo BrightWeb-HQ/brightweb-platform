@@ -388,6 +388,7 @@ export const tables = {
 };
 
 export const rpcResults = {
+  current_profile_id: PROFILE_ID,
   current_global_role: "admin",
   get_tasks_dashboard: {
     total: 3,
