@@ -116,4 +116,30 @@ export async function checkWorkflowTransactions({ db, service, connect, check, r
     assert.match((await pending).message, activateFirst ? /Pause/ : /at least one node/);
     assert.equal((await rows(f.id)).length, activateFirst ? 3 : 0);
   });
+  await check('campaign deletion keeps its message events and finds them through the recipient index', async () => {
+    const topicId = randomUUID(), campaignId = randomUUID(), keptId = randomUUID();
+    await db.query("INSERT INTO marketing_topics(id,slug,label) VALUES($1::uuid,'synthetic-'||$1::text,'Synthetic')", [topicId]);
+    for (const [id, state] of [[campaignId, 'canceled'], [keptId, 'sent']]) {
+      await db.query("INSERT INTO marketing_campaigns(id,name,subject,topic_id,status) VALUES($1,'Synthetic','Synthetic',$2,$3)", [id, topicId, state]);
+      await db.query(`WITH recipient AS (INSERT INTO marketing_campaign_recipients(campaign_id,email,status) VALUES($1,'recipient@example.test','sent') RETURNING id,campaign_id)
+        INSERT INTO marketing_message_events(campaign_id,recipient_id,event_type,provider_event_id) SELECT campaign_id,id,'delivered','synthetic-'||campaign_id FROM recipient`, [id]);
+    }
+    const eventFor = async id => (await db.query("SELECT * FROM marketing_message_events WHERE provider_event_id='synthetic-'||$1::text", [id])).rows[0];
+    const before = await eventFor(campaignId), keptBefore = await eventFor(keptId);
+    const remove = async id => (await service.query('SELECT public.delete_marketing_campaign_safely($1) AS result', [id])).rows[0].result;
+    assert.equal(await remove(campaignId), 'deleted');
+    assert.equal(await remove(keptId), 'invalid_status');
+    assert.deepEqual(await eventFor(campaignId), { ...before, campaign_id: null, recipient_id: null });
+    assert.deepEqual(await eventFor(keptId), keptBefore);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM marketing_campaign_recipients WHERE campaign_id=$1', [campaignId])).rows[0].n, 0);
+    // The same statement the foreign key action runs. Sequential scans are off because the table is tiny here.
+    await db.query('BEGIN');
+    try {
+      await db.query('SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off');
+      const plan = await db.query('EXPLAIN (GENERIC_PLAN) UPDATE ONLY public.marketing_message_events SET recipient_id = NULL WHERE $1 OPERATOR(pg_catalog.=) recipient_id');
+      assert.match(plan.rows.map(row => row['QUERY PLAN']).join('\n'), /Index Scan using marketing_message_events_recipient_idx/);
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
 }
