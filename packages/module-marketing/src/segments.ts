@@ -1,5 +1,9 @@
 type QueryClient = {
   from: (table: string) => any;
+  rpc?: (name: string, params: Record<string, unknown>) => Promise<{
+    data: unknown;
+    error: { code?: string; message?: string } | null;
+  }>;
 };
 
 /**
@@ -396,6 +400,20 @@ export async function previewSegment(
   options: { limit: number },
 ): Promise<{ count: number; sample: SegmentContact[] }> {
   const sampleLimit = normalizeLimit(options.limit);
+  validateRule(rule);
+  const client = db(supabase);
+  if (typeof client.rpc === "function") {
+    const { data, error } = await client.rpc("preview_marketing_segment", {
+      p_rule: rule,
+      p_limit: sampleLimit,
+    });
+    // Apps that have not applied the preview migration yet keep the paged reads below.
+    if (error?.code !== "42883" && error?.code !== "PGRST202") {
+      throwIfError(error);
+      const [row] = data as { match_count: number; sample: SegmentContact[] }[];
+      return { count: Number(row.match_count), sample: row.sample };
+    }
+  }
   const matches = await resolveSegmentContacts(supabase, rule, {
     all: true,
   });

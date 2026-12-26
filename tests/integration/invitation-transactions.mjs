@@ -10,6 +10,7 @@ import { checkGeneratedTopologies } from "./generated-topologies.mjs";
 // database URL or existing data directory, so CI and local runs cannot touch clients.
 import assert from "node:assert/strict";
 import { checkWorkflowTransactions } from "./workflow-checks.mjs";
+import { checkMarketingAudience } from "./marketing-audience-checks.mjs";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -817,6 +818,7 @@ try {
   await checkClientTasks({ db, connect, check, root });
   await checkClientTaskMigrationPrerequisites({ cluster, check, root });
   await checkWorkflowTransactions({ db, service, connect, check, root });
+  await checkMarketingAudience({ db, service, connect, check });
   console.log(`${passed} PostgreSQL integration checks passed`);
 } finally {
   await Promise.allSettled(connections.map((c) => c.end()));
