@@ -30,6 +30,24 @@ export async function checkWorkflowTransactions({ db, service, connect, check, r
     }
     assert.fail('operation must reach a PostgreSQL lock wait');
   }
+  await check('segment metrics count recipients once across campaigns and stay service-only', async () => {
+    const [topic, first, second, other, shared, unsent] = Array.from({ length: 6 }, () => randomUUID());
+    await db.query("INSERT INTO marketing_topics(id,slug,label) VALUES($1,$2,'Synthetic topic')", [topic, `synthetic-${topic}`]);
+    for (const id of [first, second, other]) await db.query("INSERT INTO marketing_campaigns(id,name,subject,topic_id) VALUES($1,'Synthetic','S',$2)", [id, topic]);
+    await db.query("INSERT INTO marketing_campaign_recipients(id,campaign_id,email,status,sent_at) VALUES($1,$2,'a@example.test','sent',now()),($3,$4,'b@example.test','queued',NULL)", [shared, first, unsent, second]);
+    for (const [campaign, recipient, type] of [
+      [first, shared, 'opened'], [first, shared, 'opened'], [second, shared, 'opened'],
+      [second, null, 'opened'], [second, null, 'opened'], [first, shared, 'unknown'], [other, null, 'opened'],
+    ]) await db.query('INSERT INTO marketing_message_events(campaign_id,recipient_id,event_type) VALUES($1,$2,$3)', [campaign, recipient, type]);
+    const metrics = (client, ids) => client.query('SELECT * FROM public.get_marketing_campaign_set_metrics($1::uuid[])', [ids]);
+    const row = (await metrics(service, [first, second])).rows[0];
+    assert.deepEqual([row.sent_count, row.opened_count, row.raw_opened_count, row.raw_clicked_count, row.queued_count, row.recipient_sent_count].map(Number), [1, 3, 5, 0, 1, 1]);
+    assert.ok(Object.values((await metrics(service, [])).rows[0]).every(value => Number(value) === 0));
+    for (const role of ['anon', 'authenticated']) {
+      await db.query(`SET ROLE ${role}`);
+      try { await assert.rejects(metrics(db, [first]), /permission denied/); } finally { await db.query('RESET ROLE'); }
+    }
+  });
   await check('workflow node reorder retains IDs and step history', async () => {
     const f = await fixture(), runId = randomUUID(), stepId = randomUUID();
     await db.query('INSERT INTO marketing_workflow_runs(id,workflow_id) VALUES($1,$2)', [runId, f.id]);
