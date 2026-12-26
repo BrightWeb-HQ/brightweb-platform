@@ -51,6 +51,7 @@ function parsePositiveInteger(value: string | null, fallback: number) {
 
 export function parseCrmContactsRequest(request: Request | URL | string) {
   const url = request instanceof URL ? request : new URL(typeof request === "string" ? request : request.url);
+  const contactId = url.searchParams.get("contactId")?.trim();
 
   return {
     page: parsePositiveInteger(url.searchParams.get("page"), 1),
@@ -62,6 +63,7 @@ export function parseCrmContactsRequest(request: Request | URL | string) {
     status: url.searchParams.get("status")?.trim() || null,
     organizationId: url.searchParams.get("organizationId")?.trim() || null,
     ownerProfileId: url.searchParams.get("ownerProfileId")?.trim() || null,
+    ...(contactId ? { contactId } : {}),
     sort: (["date_desc", "name", "company", "status_grouped", "source_grouped"] as const).find((sort) => sort === url.searchParams.get("sort")) ?? "date_desc",
   };
 }

@@ -87,6 +87,9 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   const summaryRequestAbort = useRef<AbortController | null>(null);
   const contactTimelineRequestGeneration = useRef(0);
   const contactTimelineRequestAbort = useRef<AbortController | null>(null);
+  /** The contact in the address that was already opened or looked up. */
+  const linkedContactId = useRef<string | null>(null);
+  const linkedContactAbort = useRef<AbortController | null>(null);
   const summaryLoadFailed = summaryResourceKeys.some((key) => summaryResourceStates[key].status === "rejected");
   const loadFailed = contactsLoadFailed || summaryLoadFailed;
 
@@ -107,16 +110,21 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   };
 
   useEffect(() => {
-    if (typeof window === "undefined" || contacts.items.length === 0) return;
+    if (typeof window === "undefined" || !contactsHasData) return;
     const contactId = new URL(window.location.href).searchParams.get("contact");
     if (!contactId) return;
     const contact = contacts.items.find((item) => item.id === contactId);
-    if (!contact) return;
+    if (!contact) {
+      if (linkedContactId.current !== contactId) void openLinkedContact(contactId);
+      return;
+    }
+    linkedContactAbort.current?.abort();
+    linkedContactId.current = contactId;
     setEditingContact(contact);
     setContactOrganizationToSelect(null);
     setContactDialogOpen(true);
     void loadContactTimeline(contact.id);
-  }, [contacts.items]);
+  }, [contacts.items, contactsHasData]);
 
   const requestParams = useMemo<CrmContactsListParams>(() => ({
     page: params.page,
@@ -203,7 +211,26 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     }
   };
 
+  // The address can name a contact that is not on the loaded page of the list.
+  const openLinkedContact = async (contactId: string) => {
+    linkedContactAbort.current?.abort();
+    const controller = new AbortController();
+    linkedContactAbort.current = controller;
+    linkedContactId.current = contactId;
+    try {
+      const result = await client.listContacts({ contactId, page: 1, pageSize: 1 }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      // Missing and inaccessible contacts look the same here: selecting null drops the link.
+      selectContact(result.items.find((item) => item.id === contactId) ?? null);
+    } catch {
+      // Keep the link so reloading the page tries again. Retrying on a list refresh could
+      // replace a form the user has opened since.
+    }
+  };
+
   useEffect(() => () => {
+    linkedContactAbort.current?.abort();
+    linkedContactId.current = null;
     contactsRequestAbort.current?.abort();
     summaryRequestAbort.current?.abort();
     contactTimelineRequestAbort.current?.abort();
@@ -245,6 +272,8 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   }, [loadContacts, requestParams]);
   const refresh = async () => { await Promise.all([loadContacts({ ...params, search: params.search?.trim() || undefined }), loadSummary()]); };
   const selectContact = (contact: CrmContact | null) => {
+    linkedContactAbort.current?.abort();
+    linkedContactId.current = contact?.id ?? null;
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       if (contact) url.searchParams.set("contact", contact.id);
@@ -317,7 +346,7 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     };
   }, [contacts.items, stats.activity, timeline]);
 
-  useShellAction(CRM_UI_EVENTS.createContact, () => { setEditingContact(null); setContactOrganizationToSelect(null); setContactDialogOpen(true); });
+  useShellAction(CRM_UI_EVENTS.createContact, () => { linkedContactAbort.current?.abort(); setEditingContact(null); setContactOrganizationToSelect(null); setContactDialogOpen(true); });
   useShellAction(CRM_UI_EVENTS.createOrganization, () => createOrganization());
   useShellAction(CRM_UI_EVENTS.refresh, () => { void refresh(); });
   useShellAction<{ search?: string } | undefined>(CRM_UI_EVENTS.setSearch, (detail) => setParams((current) => ({ ...current, search: detail?.search ?? "", page: 1 })));
