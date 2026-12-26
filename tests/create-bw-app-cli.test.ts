@@ -1016,7 +1016,7 @@ test("bw upgrade stops at a safe enforcement boundary and requires explicit dest
   ]);
   const boundedDoctor = await doctorBrightwebApp({ targetDir }, { workspaceRoot: REPO_ROOT });
   assert.equal(doctorChecks(boundedDoctor).find((entry) => entry.id === "migration-provenance-projects")?.status, "PASS");
-  assert.match(doctorChecks(boundedDoctor).find((entry) => entry.id === "migration-deferred-projects")?.message ?? "", /11 later package migrations/);
+  assert.match(doctorChecks(boundedDoctor).find((entry) => entry.id === "migration-deferred-projects")?.message ?? "", /12 later package migrations/);
 
   const cleanupPhase = await upgradeBrightwebApp(
     "projects",

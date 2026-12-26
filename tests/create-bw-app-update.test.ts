@@ -312,8 +312,8 @@ test("published platform scaffolds resolved supabase migrations for the selected
       "0035_core__20261215115125_protect_realtime_and_storage_sessions.sql",
       "0036_core__20261215120340_activity_staff_policy_initplan.sql",
       "0037_crm__20261226100000_crm_status_log_staff_policy_initplan.sql",
-      "0037_core__20261226105000_core_notification_count_cap.sql",
-      "0037_admin__20261226101000_admin_directory_policy_initplan.sql",
+      "0038_admin__20261226101000_admin_directory_policy_initplan.sql",
+      "0039_core__20261226105000_core_notification_count_cap.sql",
     ],
   );
 
@@ -436,10 +436,10 @@ test("projects scaffolding resolves organizations without CRM", async (t) => {
     "0050_core__20261215113552_enforce_live_sessions.sql",
     "0051_core__20261215115125_protect_realtime_and_storage_sessions.sql",
     "0052_core__20261215120340_activity_staff_policy_initplan.sql",
-    "0053_projects__20261226102000_project_member_milestone_select_rls_initplan.sql",
-    "0053_core__20261226105000_core_notification_count_cap.sql",
     "0053_admin__20261226101000_admin_directory_policy_initplan.sql",
-    "0053_projects__20261226120000_project_activity_rpc.sql",
+    "0054_projects__20261226102000_project_member_milestone_select_rls_initplan.sql",
+    "0055_core__20261226105000_core_notification_count_cap.sql",
+    "0056_projects__20261226120000_project_activity_rpc.sql",
   ]);
   assert.equal(migrations.some((fileName) => fileName.includes("_crm__")), false);
 
