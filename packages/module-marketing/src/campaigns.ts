@@ -361,10 +361,32 @@ export async function deleteCampaignRecipient(
   if (data !== "deleted") throw new Error("Only queued, suppressed, or skipped recipients can be removed.");
 }
 
+/** Returns null when the app has not applied the send migration yet. */
+async function callAudienceFunction(
+  supabase: unknown,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown[] | null> {
+  const client = db(supabase);
+  if (typeof client.rpc !== "function") return null;
+  const { data, error } = await client.rpc(name, args);
+  if (error?.code === "42883" || error?.code === "PGRST202") return null;
+  throwIfError(error);
+  return data as unknown[];
+}
+
 export async function expandCampaignRecipients(
   supabase: unknown,
   campaignId: string,
 ): Promise<{ total: number; queued: number; suppressed: number }> {
+  const expanded = await callAudienceFunction(supabase, "expand_marketing_campaign_recipients", {
+    p_campaign_id: campaignId,
+  });
+  if (expanded) {
+    const [row] = expanded as { total: number; queued: number; suppressed: number }[];
+    return { total: Number(row.total), queued: Number(row.queued), suppressed: Number(row.suppressed) };
+  }
+
   const campaign = await getCampaign(supabase, campaignId);
   if (!campaign) throw new Error("Campaign not found.");
 
@@ -448,10 +470,36 @@ export async function expandCampaignRecipients(
   };
 }
 
+/** @internal Starts a due scheduled campaign for the worker. Returns false when it is no longer scheduled. */
+export async function promoteScheduledCampaign(
+  supabase: unknown,
+  id: string,
+  dueAt: string,
+): Promise<boolean> {
+  const started = await callAudienceFunction(supabase, "send_marketing_campaign", {
+    p_campaign_id: id,
+    p_due_at: dueAt,
+  });
+  if (started) return started.length > 0;
+
+  await expandCampaignRecipients(supabase, id);
+  const { data, error } = await db(supabase)
+    .from("marketing_campaigns")
+    .update({ status: "sending", scheduled_at: null })
+    .eq("id", id)
+    .eq("status", "scheduled")
+    .select("id");
+  throwIfError(error);
+  return (data ?? []).length > 0;
+}
+
 export async function sendCampaignNow(
   supabase: unknown,
   id: string,
 ): Promise<MarketingCampaign> {
+  const started = await callAudienceFunction(supabase, "send_marketing_campaign", { p_campaign_id: id });
+  if (started) return fromRow(started[0] as CampaignRow);
+
   const current = await getCampaign(supabase, id);
   if (!current) throw new Error("Campaign not found.");
   if (current.status !== "draft" && current.status !== "scheduled") {
