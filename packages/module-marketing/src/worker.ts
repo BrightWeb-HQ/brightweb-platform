@@ -1,4 +1,4 @@
-import { expandCampaignRecipients, getCampaign } from "./campaigns";
+import { getCampaign, promoteScheduledCampaign } from "./campaigns";
 import type {
   MarketingEmailMessage,
   MarketingEmailResult,
@@ -106,15 +106,7 @@ async function promoteScheduledCampaigns(
 
   let promoted = 0;
   for (const row of (result.data ?? []) as Array<{ id: string }>) {
-    await expandCampaignRecipients(dependencies.supabase, row.id);
-    const update = await db(dependencies.supabase)
-      .from("marketing_campaigns")
-      .update({ status: "sending", scheduled_at: null })
-      .eq("id", row.id)
-      .eq("status", "scheduled")
-      .select("id");
-    throwIfError(update.error);
-    if ((update.data ?? []).length) promoted += 1;
+    if (await promoteScheduledCampaign(dependencies.supabase, row.id, now.toISOString())) promoted += 1;
   }
   return promoted;
 }

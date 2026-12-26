@@ -3,6 +3,8 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 import {
   expandCampaignRecipients,
+  promoteScheduledCampaign,
+  sendCampaignNow,
   sendTestEmail,
 } from "../packages/module-marketing/src/campaigns";
 import { previewSegment } from "../packages/module-marketing/src/segments";
@@ -269,7 +271,7 @@ function fakeSupabase(tables: Tables, options: {
     },
     async rpc(name: string, args: Record<string, unknown>) {
       // An app that has not applied the migration yet: exercises the paged fallback.
-      if (name === "preview_marketing_segment") {
+      if (["preview_marketing_segment", "expand_marketing_campaign_recipients", "send_marketing_campaign"].includes(name)) {
         return { data: null, error: { code: "PGRST202", message: "Function not found" } };
       }
       if (name === "process_marketing_resend_webhook") {
@@ -937,6 +939,34 @@ test("segment preview combines topic, engagement, and suppression filters", asyn
     email: "one@example.com",
     name: "Ana Silva",
   }]);
+});
+
+test("sending and scheduled promotion each use one database call", async () => {
+  const calls: unknown[] = [];
+  let response: { data: unknown; error: unknown } = { data: [campaign({ status: "sending" })], error: null };
+  const supabase = {
+    from: () => assert.fail("must not download the audience"),
+    rpc: async (...args: unknown[]) => {
+      calls.push(args);
+      return response;
+    },
+  };
+
+  assert.equal((await sendCampaignNow(supabase, "campaign-1")).status, "sending");
+  assert.equal(await promoteScheduledCampaign(supabase, "campaign-1", "2026-07-25T13:00:00.000Z"), true);
+  response = { data: [], error: null };
+  assert.equal(await promoteScheduledCampaign(supabase, "campaign-1", "2026-07-25T13:00:00.000Z"), false);
+  response = { data: [{ total: 3, queued: 2, suppressed: 1 }], error: null };
+  assert.deepEqual(await expandCampaignRecipients(supabase, "campaign-1"), { total: 3, queued: 2, suppressed: 1 });
+  assert.deepEqual(calls, [
+    ["send_marketing_campaign", { p_campaign_id: "campaign-1" }],
+    ["send_marketing_campaign", { p_campaign_id: "campaign-1", p_due_at: "2026-07-25T13:00:00.000Z" }],
+    ["send_marketing_campaign", { p_campaign_id: "campaign-1", p_due_at: "2026-07-25T13:00:00.000Z" }],
+    ["expand_marketing_campaign_recipients", { p_campaign_id: "campaign-1" }],
+  ]);
+
+  response = { data: null, error: { code: "P0001", message: "Only draft or scheduled campaigns can be sent." } };
+  await assert.rejects(sendCampaignNow(supabase, "campaign-1"), { message: "Only draft or scheduled campaigns can be sent." });
 });
 
 test("segment preview reads the count and sample from one database call", async () => {
