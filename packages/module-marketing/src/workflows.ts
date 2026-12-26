@@ -4,7 +4,7 @@ import type {
   MarketingEmailSender,
 } from "./email/types";
 
-type QueryError = { message?: string } | null;
+type QueryError = { code?: string; message?: string } | null;
 
 type WorkflowClient = {
   from: (table: string) => any;
@@ -342,6 +342,14 @@ export async function listWorkflowRuns(supabase: unknown, workflowId: string) {
   return result.data ?? [];
 }
 
+class WorkflowContactMissingError extends Error {}
+
+/** Only the contact's foreign key: a workflow deleted mid-insert must still be retried. */
+function isMissingContactError(error: QueryError | undefined) {
+  return error?.code === "23503"
+    && Boolean(error.message?.includes("marketing_workflow_runs_contact_id_fkey"));
+}
+
 function matchesConfig(
   config: Record<string, unknown> | null,
   matchData: Record<string, unknown>,
@@ -392,6 +400,9 @@ export async function enqueueWorkflowRunsForTrigger(
       },
     )
     .select("id");
+  if (isMissingContactError(result.error)) {
+    throw new WorkflowContactMissingError(result.error?.message);
+  }
   throwIfError(result.error);
   return (result.data ?? []).length;
 }
@@ -584,17 +595,23 @@ export async function scanActivityTriggers(
     if (!change) continue;
     const contactId = await contactIdForActivity(supabase, event);
     if (!contactId) continue;
-    enqueued += await enqueueWorkflowRunsForTrigger(supabase, {
-      triggerType: event.domain === "crm"
-        ? "crm_status_changed"
-        : "project_status_changed",
-      contactId,
-      matchData: {
-        ...change.data,
-        toStatus: change.toStatus,
-        activityEventId: event.id,
-      },
-    });
+    try {
+      enqueued += await enqueueWorkflowRunsForTrigger(supabase, {
+        triggerType: event.domain === "crm"
+          ? "crm_status_changed"
+          : "project_status_changed",
+        contactId,
+        matchData: {
+          ...change.data,
+          toStatus: change.toStatus,
+          activityEventId: event.id,
+        },
+      });
+    } catch (error) {
+      // The insert decides, not an earlier lookup: the contact can be deleted in between.
+      // Anything else must stop the scan so the cursor stays put and the event is retried.
+      if (!(error instanceof WorkflowContactMissingError)) throw error;
+    }
   }
   if (events.length) {
     const lastEvent = events[events.length - 1]!;
