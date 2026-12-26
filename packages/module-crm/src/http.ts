@@ -12,6 +12,7 @@ import {
   listCrmOwnerOptions,
   listCrmStatusTimeline,
 } from "./data";
+import { mapCrmBulk } from "./bulk";
 import { getCrmDashboardOverviewData } from "./dashboard";
 import {
   MAX_BULK_OPERATION_IDS,
@@ -26,6 +27,7 @@ import {
   deleteCrmContact,
   updateCrmContact,
   type CreateCrmContactInput,
+  type CrmBulkWriteOutcome,
   type CrmContactStatus,
   type UpdateCrmContactInput,
 } from "./server";
@@ -403,26 +405,25 @@ export function createCrmContactsDeleteHandler(dependencies: CrmHttpDependencies
     if (!payload) return json(publicError("INVALID_PAYLOAD", "Invalid JSON object payload."), { status: 400 });
     const contactBatch = contactIdsFromPayload(payload);
     if (!contactBatch.ok) return invalidBatchResponse(contactBatch);
-    const outcomes: Array<{ id: string; ok: boolean; code?: "CONTACT_NOT_FOUND" | "WRITE_FAILED" }> = [];
-    for (const contactId of contactBatch.ids) {
+    const outcomes = await mapCrmBulk(contactBatch.ids, async (contactId): Promise<CrmBulkWriteOutcome> => {
       try {
         await dependencies.deleteContact(
           access.supabase as never,
           contactId,
           { actorProfileId: access.profileId ?? null },
         );
-        outcomes.push({ id: contactId, ok: true });
+        return { id: contactId, ok: true };
       } catch (error) {
         console.error("[crm.bulk-delete]", { contactId, error });
-        outcomes.push({
+        return {
           id: contactId,
           ok: false,
           code: error instanceof Error && error.message === "CRM contact not found."
             ? "CONTACT_NOT_FOUND"
             : "WRITE_FAILED",
-        });
+        };
       }
-    }
+    });
     return json({
       data: {
         outcomes,

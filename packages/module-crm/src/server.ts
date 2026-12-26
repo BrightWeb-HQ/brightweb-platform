@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServiceRoleClient } from "@brightweblabs/infra/server";
 import { validateBoundedUuidBatch } from "@brightweblabs/infra/robustness";
 import { ptCrmActivityDictionary } from "./activity-messages";
+import { mapCrmBulk } from "./bulk";
 import { CRM_CONTACT_STATUSES, type CrmContact } from "./data";
 
 export type CrmContactStatus = (typeof CRM_CONTACT_STATUSES)[number];
@@ -381,23 +382,21 @@ export async function bulkSetCrmContactStatus(
   if (!batch.ok) throw new Error(batch.code);
   assertContactStatus(status);
 
-  const outcomes: CrmBulkWriteOutcome[] = [];
-  for (const id of batch.ids) {
+  return mapCrmBulk(batch.ids, async (id): Promise<CrmBulkWriteOutcome> => {
     try {
       await setCrmContactStatus(supabase, id, status, reason, options);
-      outcomes.push({ id, ok: true });
+      return { id, ok: true };
     } catch (error) {
       console.error("[crm.bulk-status]", { id, error });
-      outcomes.push({
+      return {
         id,
         ok: false,
         code: error instanceof Error && error.message === "CRM contact not found."
           ? "CONTACT_NOT_FOUND"
           : "WRITE_FAILED",
-      });
+      };
     }
-  }
-  return outcomes;
+  });
 }
 
 export async function deleteCrmContact(
