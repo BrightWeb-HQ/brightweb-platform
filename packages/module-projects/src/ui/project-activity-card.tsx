@@ -7,6 +7,11 @@ import {
   getRealtimeProjectId,
 } from "@brightweblabs/app-shell";
 import type { AppActivityRealtimePayload } from "@brightweblabs/infra/realtime";
+import {
+  LIVE_REFRESH_PACE,
+  createRefreshScheduler,
+  type RefreshScheduler,
+} from "@brightweblabs/infra/request-observability";
 import { ProjectRecentActivity } from "./project-recent-activity";
 import { ProjectSurfaceCard, ProjectSurfaceSectionHeader } from "./shared/project-surface-card";
 import { CompactCollectionContentSkeleton } from "./shared/compact-collection-skeleton";
@@ -30,6 +35,7 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
   const hasRenderableInitialActivity = !initialActivityError && ((initialActivity?.length ?? 0) > 0 || hasAuthoritativeInitialActivity);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const requestGenerationRef = useRef(0);
+  const liveRefreshRef = useRef<RefreshScheduler | null>(null);
   const [activity, setActivity] = useState<ProjectActivityItem[]>(initialActivity ?? []);
   const [activityTotal, setActivityTotal] = useState(initialActivityTotal ?? initialActivity?.length ?? 0);
   const [isLoading, setLoading] = useState(!hasRenderableInitialActivity);
@@ -87,8 +93,48 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
   }, [hasAuthoritativeInitialActivity, shouldLoad]);
 
   useEffect(() => {
+    let isCurrent = true;
+    const liveRefresh = createRefreshScheduler({
+      ...LIVE_REFRESH_PACE,
+      run: () => {
+        const generation = ++requestGenerationRef.current;
+        return loadPreview()
+          .then((nextActivity) => {
+            if (!isCurrent || generation !== requestGenerationRef.current) return;
+            setActivity(nextActivity.items);
+            setActivityTotal(nextActivity.total);
+            setHasError(false);
+          })
+          .catch((error) => {
+            if (!isCurrent || generation !== requestGenerationRef.current) return;
+            console.warn("Project activity realtime refresh failed:", error);
+            setHasError(true);
+          })
+          .finally(() => {
+            if (isCurrent && generation === requestGenerationRef.current) setLoading(false);
+          });
+      },
+    });
+    liveRefreshRef.current = liveRefresh;
+    const handleRealtimeActivity = (event: Event) => {
+      const payload = (event as CustomEvent<AppActivityRealtimePayload>).detail;
+      if (!payload || getRealtimeProjectId(payload) !== projectId) return;
+      liveRefresh.request();
+    };
+    window.addEventListener(APP_ACTIVITY_REALTIME_EVENT, handleRealtimeActivity);
+    return () => {
+      isCurrent = false;
+      requestGenerationRef.current += 1;
+      liveRefresh.cancel();
+      liveRefreshRef.current = null;
+      window.removeEventListener(APP_ACTIVITY_REALTIME_EVENT, handleRealtimeActivity);
+    };
+  }, [loadPreview, projectId]);
+
+  useEffect(() => {
     if (hasAuthoritativeInitialActivity || !shouldLoad) return;
     const generation = ++requestGenerationRef.current;
+    const finish = liveRefreshRef.current?.begin();
     let isCurrent = true;
     setLoading(true);
     setHasError(false);
@@ -105,6 +151,7 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
         setHasError(true);
       } finally {
         if (isCurrent) setLoading(false);
+        finish?.();
       }
     })();
 
@@ -112,36 +159,6 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
       isCurrent = false;
     };
   }, [hasAuthoritativeInitialActivity, loadPreview, shouldLoad, reloadKey]);
-
-  useEffect(() => {
-    let isCurrent = true;
-    const handleRealtimeActivity = (event: Event) => {
-      const payload = (event as CustomEvent<AppActivityRealtimePayload>).detail;
-      if (!payload || getRealtimeProjectId(payload) !== projectId) return;
-      const generation = ++requestGenerationRef.current;
-      void loadPreview()
-        .then((nextActivity) => {
-          if (!isCurrent || generation !== requestGenerationRef.current) return;
-          setActivity(nextActivity.items);
-          setActivityTotal(nextActivity.total);
-          setHasError(false);
-        })
-        .catch((error) => {
-          if (!isCurrent || generation !== requestGenerationRef.current) return;
-          console.warn("Project activity realtime refresh failed:", error);
-          setHasError(true);
-        })
-        .finally(() => {
-          if (isCurrent && generation === requestGenerationRef.current) setLoading(false);
-        });
-    };
-    window.addEventListener(APP_ACTIVITY_REALTIME_EVENT, handleRealtimeActivity);
-    return () => {
-      isCurrent = false;
-      requestGenerationRef.current += 1;
-      window.removeEventListener(APP_ACTIVITY_REALTIME_EVENT, handleRealtimeActivity);
-    };
-  }, [loadPreview, projectId]);
 
   return (
     <div ref={cardRef} className="self-start">

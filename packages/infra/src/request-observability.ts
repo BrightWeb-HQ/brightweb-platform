@@ -67,6 +67,132 @@ export function createLatestRequestController(): LatestRequestController {
   };
 }
 
+/**
+ * Shared pace for refreshes caused by live events: a few changes in a row stay
+ * prompt, a steady stream settles at one refresh every two seconds.
+ */
+export const LIVE_REFRESH_PACE = { intervalMs: 500, maxIntervalMs: 2_000 };
+
+export type RefreshSchedulerOptions = {
+  /**
+   * Performs the refresh. A returned promise keeps the refresh in flight until
+   * it settles. Return `false` when nothing was refreshed, so the next request
+   * is not held back.
+   */
+  run: () => void | false | Promise<unknown>;
+  /** Wait before the first refresh, so changes made together share it. */
+  delayMs?: number;
+  /** Shortest time between two refreshes. Doubles while requests keep coming. */
+  intervalMs?: number;
+  /** Upper bound for the doubling interval. */
+  maxIntervalMs?: number;
+  /** A refresh that has not settled by now no longer holds back the next one. */
+  maxInFlightMs?: number;
+};
+
+export type RefreshScheduler = {
+  /** Asks for a refresh that starts after this call. */
+  request: () => void;
+  /**
+   * Registers a load started elsewhere, such as after saving. It replaces the
+   * load in flight and answers every request made so far. Call the returned
+   * function when it settles.
+   */
+  begin: () => () => void;
+  /** Drops the wait left over from earlier refreshes, for a new page. */
+  resetInterval: () => void;
+  cancel: () => void;
+};
+
+/**
+ * Spreads out refreshes caused by live events: the first is prompt, later ones
+ * are limited while events keep coming, and one always runs after the last
+ * event. A refresh asked for while another is in flight runs afterwards.
+ */
+export function createRefreshScheduler({
+  run,
+  delayMs = 0,
+  intervalMs = 0,
+  maxIntervalMs = intervalMs,
+  maxInFlightMs = 5_000,
+}: RefreshSchedulerOptions): RefreshScheduler {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let requestedAt: number | null = null;
+  let active: { startedAt: number } | null = null;
+  let nextIntervalMs = intervalMs;
+  let lastStart: { at: number; intervalMs: number } | null = null;
+
+  // Clamped so that a changed system clock can never stretch a wait.
+  const remaining = (since: number, wait: number) =>
+    Math.min(wait, Math.max(0, since + wait - Date.now()));
+  const clearTimer = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  const begin = () => {
+    clearTimer();
+    requestedAt = null;
+    const load = { startedAt: Date.now() };
+    active = load;
+    return () => {
+      if (active !== load) return;
+      active = null;
+      arm();
+    };
+  };
+  const fire = () => {
+    const finish = begin();
+    const previous = { lastStart, nextIntervalMs };
+    lastStart = { at: Date.now(), intervalMs: nextIntervalMs };
+    nextIntervalMs = Math.min(maxIntervalMs, nextIntervalMs * 2);
+    let result: ReturnType<typeof run>;
+    try {
+      result = run();
+    } catch (error) {
+      finish();
+      throw error;
+    }
+    if (result === false) ({ lastStart, nextIntervalMs } = previous);
+    if (result instanceof Promise) void result.then(finish, finish);
+    else finish();
+  };
+  function arm() {
+    clearTimer();
+    if (requestedAt === null) return;
+    const wait = Math.max(
+      remaining(requestedAt, delayMs),
+      lastStart ? remaining(lastStart.at, lastStart.intervalMs) : 0,
+      active ? remaining(active.startedAt, maxInFlightMs) : 0,
+    );
+    if (wait > 0) timer = setTimeout(fire, wait);
+    else fire();
+  }
+
+  return {
+    request() {
+      if (requestedAt !== null) return;
+      requestedAt = Date.now();
+      if (!lastStart || remaining(lastStart.at, maxIntervalMs) === 0) {
+        nextIntervalMs = intervalMs;
+      }
+      arm();
+    },
+    begin,
+    resetInterval() {
+      lastStart = null;
+      nextIntervalMs = intervalMs;
+      arm();
+    },
+    cancel() {
+      clearTimer();
+      requestedAt = null;
+      active = null;
+      lastStart = null;
+      nextIntervalMs = intervalMs;
+    },
+  };
+}
+
 function now() {
   return typeof globalThis.performance === "undefined" ? Date.now() : globalThis.performance.now();
 }

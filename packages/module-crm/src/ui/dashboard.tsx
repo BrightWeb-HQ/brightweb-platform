@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShellAction } from "@brightweblabs/app-shell";
+import { createRefreshScheduler } from "@brightweblabs/infra/request-observability";
 
 import type { CrmContact, CrmContactsListParams, CrmContactsListResult, CrmContactStatusStats, CrmOwnerOption, CrmStatusLog } from "../data";
 import type { CrmContactStatus } from "../server";
@@ -128,7 +129,16 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     sort: params.sort,
   }), [debouncedSearch, params.organizationId, params.ownerProfileId, params.page, params.pageSize, params.sort, params.status]);
 
+  // Live refreshes wait for a load in flight instead of cancelling it, so a slow
+  // server still gets to answer while events keep coming.
+  const liveLoadsRef = useRef({ contacts: () => {}, summary: () => {} });
+  const [liveRefresh] = useState(() => ({
+    contacts: createRefreshScheduler({ run: () => liveLoadsRef.current.contacts() }),
+    summary: createRefreshScheduler({ run: () => liveLoadsRef.current.summary() }),
+  }));
+
   const loadContacts = useCallback(async (nextParams: CrmContactsListParams) => {
+    const finish = liveRefresh.contacts.begin();
     contactsRequestAbort.current?.abort();
     const controller = new AbortController();
     contactsRequestAbort.current = controller;
@@ -147,9 +157,11 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     } finally {
       if (contactsRequestAbort.current === controller) contactsRequestAbort.current = null;
       if (generation === contactsRequestGeneration.current) setLoading(false);
+      finish();
     }
-  }, [client]);
+  }, [client, liveRefresh]);
   const loadSummary = useCallback(async (requestedKeys: SummaryResourceKey[] = summaryResourceKeys) => {
+    const finish = liveRefresh.summary.begin();
     summaryRequestAbort.current?.abort();
     const controller = new AbortController();
     summaryRequestAbort.current = controller;
@@ -184,7 +196,8 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
       }
     }));
     if (summaryRequestAbort.current === controller) summaryRequestAbort.current = null;
-  }, [client]);
+    finish();
+  }, [client, liveRefresh]);
   const loadContactTimeline = async (contactId: string) => {
     contactTimelineRequestAbort.current?.abort();
     const controller = new AbortController();
@@ -204,6 +217,8 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
   };
 
   useEffect(() => () => {
+    liveRefresh.contacts.cancel();
+    liveRefresh.summary.cancel();
     contactsRequestAbort.current?.abort();
     summaryRequestAbort.current?.abort();
     contactTimelineRequestAbort.current?.abort();
@@ -243,7 +258,11 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
     if (skippedInitialContacts.current) { skippedInitialContacts.current = false; return; }
     void loadContacts(requestParams);
   }, [loadContacts, requestParams]);
-  const refresh = async () => { await Promise.all([loadContacts({ ...params, search: params.search?.trim() || undefined }), loadSummary()]); };
+  const refreshContacts = () => loadContacts({ ...params, search: params.search?.trim() || undefined });
+  const refresh = async () => { await Promise.all([refreshContacts(), loadSummary()]); };
+  useEffect(() => {
+    liveLoadsRef.current = { contacts: () => { void refreshContacts(); }, summary: () => { void loadSummary(); } };
+  });
   const selectContact = (contact: CrmContact | null) => {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -319,7 +338,11 @@ export function CrmDashboard({ client: providedClient, initialData, dictionary =
 
   useShellAction(CRM_UI_EVENTS.createContact, () => { setEditingContact(null); setContactOrganizationToSelect(null); setContactDialogOpen(true); });
   useShellAction(CRM_UI_EVENTS.createOrganization, () => createOrganization());
-  useShellAction(CRM_UI_EVENTS.refresh, () => { void refresh(); });
+  useShellAction<{ source?: string } | undefined>(CRM_UI_EVENTS.refresh, (detail) => {
+    if (detail?.source !== "realtime") { void refresh(); return; }
+    liveRefresh.contacts.request();
+    liveRefresh.summary.request();
+  });
   useShellAction<{ search?: string } | undefined>(CRM_UI_EVENTS.setSearch, (detail) => setParams((current) => ({ ...current, search: detail?.search ?? "", page: 1 })));
   useShellAction<{ status?: CrmContactStatus | null } | undefined>(CRM_UI_EVENTS.selectSegment, (detail) => {
     setDebouncedSearch(params.search?.trim() ?? "");
