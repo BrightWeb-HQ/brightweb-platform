@@ -415,6 +415,7 @@ export const rpcResults = {
   get_marketing_overview_metrics: [],
   get_marketing_campaign_metrics: [],
   preview_marketing_segment: [{ match_count: 0, sample: [] }],
+  get_marketing_campaign_set_metrics: [],
 };
 
 export const CRM_TOTAL_CONTACTS = crmContacts.length;
