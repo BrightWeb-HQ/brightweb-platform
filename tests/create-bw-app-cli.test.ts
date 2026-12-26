@@ -832,7 +832,7 @@ test("bw upgrade appends and repeats safely with workspace-root migrations", asy
   assert.equal(await fs.readFile(manifestPath, "utf8"), before);
   await assert.rejects(fs.access(dryRun.migrationPlan.writes[0].targetPath), { code: "ENOENT" });
   await upgradeBrightwebApp("admin", { targetDir }, runtime);
-  assert.match(await fs.readFile(dryRun.migrationPlan.writes[0].targetPath, "utf8"), /assert_profile_auth_identity_v1/);
+  assert.match(await fs.readFile(dryRun.migrationPlan.writes[0].targetPath, "utf8"), /admin_directory_policy_initplan/);
   assert.equal((await readJson(manifestPath)).migrationCursor.admin, latest);
   const repeated = await upgradeBrightwebApp("admin", { targetDir, dryRun: true }, runtime);
   assert.equal(repeated.migrationPlan.writes.length, 0);
