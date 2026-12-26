@@ -164,6 +164,33 @@ export async function checkMarketingAudience({ db, service, connect, check }) {
     }
     assert.equal((await send(service, randomUUID(), now)).rowCount, 0);
   });
+  await check('sending and scheduled promotion refuse an invalid saved rule and change nothing', async () => {
+    const days = /Segment engagement window must be between 1 and 3650 days\./, date = /Segment contact date must be valid\./;
+    const order = /Segment created-after date must precede created-before date\./, type = /Segment engagement type must be opened or clicked\./;
+    const now = '2026-06-01T12:00:00Z', scheduledAt = '2026-06-01T11:00:00Z';
+    const refused = [
+      ...[null, '30', '', 0, -1, 1.5, 3651, true, [], {}].map(value => [{ engagedWithinDays: value }, days]),
+      ...['', 'nope', 'now', 'infinity', '2026-13-01', 5, true, {}].flatMap(value => [[{ createdAfter: value }, date], [{ createdBefore: value }, date]]),
+      [{ createdAfter: '2026-01-02', createdBefore: '2026-01-01' }, order],
+      ...[null, '', 'delivered', 1].map(value => [{ engagementType: value }, type]),
+      [{ topicIds: [topic, null] }, /uuid/],
+    ];
+    const snapshot = async id => (await db.query('SELECT to_jsonb(c) AS campaign, (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM marketing_campaign_recipients r WHERE r.campaign_id=c.id) AS recipients FROM marketing_campaigns c WHERE c.id=$1', [id])).rows[0];
+    for (const [rule, message] of refused) {
+      const segmentId = await segment(rule);
+      const draft = await campaign({ segment: segmentId }), due = await campaign({ segment: segmentId, status: 'scheduled', scheduledAt });
+      await db.query("INSERT INTO marketing_campaign_recipients(campaign_id,contact_id,email,status) SELECT unnest($1::uuid[]),$2,'b1@example.test','queued'", [[draft, due], members[3]]);
+      const before = [await snapshot(draft), await snapshot(due)];
+      await assert.rejects(send(service, draft), message, JSON.stringify(rule));
+      await assert.rejects(send(service, due, now), message, JSON.stringify(rule));
+      await assert.rejects(service.query('SELECT * FROM public.expand_marketing_campaign_recipients($1)', [draft]), message);
+      assert.deepEqual([await snapshot(draft), await snapshot(due)], before);
+    }
+    const valid = await segment({ createdAfter: null, createdBefore: '2090-01-01T00:00:00.000Z', engagementType: 'opened' });
+    const due = await campaign({ segment: valid, status: 'scheduled', scheduledAt });
+    assert.equal((await send(service, due, now)).rowCount, 1);
+    assert.deepEqual(await state(due), { status: 'sending', total: 2, rows: 2 });
+  });
   await check('campaign send functions are reachable only by the service role', async () => {
     const id = await campaign();
     for (const role of ['anon', 'authenticated']) {
@@ -171,6 +198,7 @@ export async function checkMarketingAudience({ db, service, connect, check }) {
       for (const call of ['send_marketing_campaign', 'expand_marketing_campaign_recipients', 'marketing_campaign_audience']) {
         await assert.rejects(client.query(`SELECT * FROM public.${call}($1)`, [id]), { code: '42501' });
       }
+      await assert.rejects(client.query("SELECT public.validate_marketing_segment_rule('{}')"), { code: '42501' });
     }
     assert.deepEqual(await state(id), { status: 'draft', total: 0, rows: 0 });
   });

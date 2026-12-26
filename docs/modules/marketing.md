@@ -130,7 +130,7 @@ Keep provider secrets in this server-only app composition. Do not pass them to `
 ## Delivery invariants
 
 - Recipient expansion applies topic consent and suppression before queueing.
-- Sending queues every recipient and starts delivery in one transaction, so an interrupted send changes nothing. Rows an older interrupted send left queued outside the current audience are kept as `skipped` and are not emailed.
+- Sending queues every recipient and starts delivery in one transaction, so an interrupted send changes nothing. Rows an older interrupted send left queued outside the current audience are kept as `skipped` and are not emailed. A saved segment rule the application would reject also stops the send. Dates in saved rules must be ISO 8601.
 - Worker claims are bounded and safe under concurrent invocations.
 - Delivery failures use capped retry scheduling; manual retry is available for failed recipients.
 - Resend webhook signatures are verified before a single transactional database function records events and applies hard-event suppression.

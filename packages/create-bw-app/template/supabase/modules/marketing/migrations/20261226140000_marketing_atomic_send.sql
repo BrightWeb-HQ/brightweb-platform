@@ -53,6 +53,59 @@ FOR EACH STATEMENT
 EXECUTE FUNCTION public.maintain_marketing_campaign_recipient_counts();
 DROP FUNCTION IF EXISTS public.maintain_marketing_campaign_recipient_count();
 
+-- The database half of validateRule in segments.ts. The matcher ignores a null
+-- filter and casts loosely, so a rule edited outside the application could reach
+-- more people than intended. Sending refuses such a rule with the same messages.
+-- Dates must be ISO 8601: PostgreSQL also reads words such as 'now' and 'infinity'.
+CREATE OR REPLACE FUNCTION public.validate_marketing_segment_rule(p_rule jsonb)
+RETURNS void
+LANGUAGE plpgsql
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+SET timezone = 'UTC'
+AS $$
+DECLARE
+  v_days jsonb := p_rule -> 'engagedWithinDays';
+  v_type jsonb := p_rule -> 'engagementType';
+  v_date jsonb;
+BEGIN
+  IF v_days IS NOT NULL AND (CASE
+    WHEN jsonb_typeof(v_days) <> 'number' THEN true
+    ELSE v_days::numeric <> trunc(v_days::numeric) OR v_days::numeric NOT BETWEEN 1 AND 3650
+  END) THEN
+    RAISE EXCEPTION 'Segment engagement window must be between 1 and 3650 days.';
+  END IF;
+
+  FOREACH v_date IN ARRAY ARRAY[p_rule -> 'createdAfter', p_rule -> 'createdBefore'] LOOP
+    -- As in the application, a null date means no date.
+    CONTINUE WHEN v_date IS NULL OR v_date = 'null'::jsonb;
+    IF jsonb_typeof(v_date) <> 'string'
+      OR v_date #>> '{}' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?$'
+    THEN
+      RAISE EXCEPTION 'Segment contact date must be valid.';
+    END IF;
+    BEGIN
+      PERFORM (v_date #>> '{}')::timestamptz;
+    EXCEPTION WHEN data_exception THEN
+      RAISE EXCEPTION 'Segment contact date must be valid.';
+    END;
+  END LOOP;
+  IF (p_rule ->> 'createdAfter')::timestamptz > (p_rule ->> 'createdBefore')::timestamptz THEN
+    RAISE EXCEPTION 'Segment created-after date must precede created-before date.';
+  END IF;
+
+  IF v_type IS NOT NULL AND v_type NOT IN ('"opened"'::jsonb, '"clicked"'::jsonb) THEN
+    RAISE EXCEPTION 'Segment engagement type must be opened or clicked.';
+  END IF;
+
+  -- The API rejects a null topic id; the matcher would drop it and use the rest.
+  IF p_rule -> 'topicIds' @> '[null]'::jsonb THEN
+    RAISE EXCEPTION 'invalid input syntax for type uuid: "null"';
+  END IF;
+END;
+$$;
+
 -- Who a campaign reaches right now: topic opt-ins, narrowed by its segment.
 -- Without a segment, suppressed opt-ins are returned so they can be recorded.
 CREATE OR REPLACE FUNCTION public.marketing_campaign_audience(p_campaign_id uuid)
@@ -77,6 +130,7 @@ BEGIN
     FROM public.marketing_segments AS segment
     WHERE segment.id = v_segment_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Segment not found.'; END IF;
+    PERFORM public.validate_marketing_segment_rule(v_rule);
   END IF;
 
   RETURN QUERY
@@ -187,9 +241,11 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.validate_marketing_segment_rule(jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.marketing_campaign_audience(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.expand_marketing_campaign_recipients(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.send_marketing_campaign(uuid, timestamptz) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.validate_marketing_segment_rule(jsonb) TO service_role;
 GRANT EXECUTE ON FUNCTION public.marketing_campaign_audience(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.expand_marketing_campaign_recipients(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.send_marketing_campaign(uuid, timestamptz) TO service_role;

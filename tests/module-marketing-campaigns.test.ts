@@ -967,6 +967,10 @@ test("sending and scheduled promotion each use one database call", async () => {
 
   response = { data: null, error: { code: "P0001", message: "Only draft or scheduled campaigns can be sent." } };
   await assert.rejects(sendCampaignNow(supabase, "campaign-1"), { message: "Only draft or scheduled campaigns can be sent." });
+  const refusal = "Segment engagement window must be between 1 and 3650 days.";
+  response = { data: null, error: { code: "P0001", message: refusal } };
+  await assert.rejects(sendCampaignNow(supabase, "campaign-1"), { message: refusal });
+  await assert.rejects(promoteScheduledCampaign(supabase, "campaign-1", "2026-07-25T13:00:00.000Z"), { message: refusal });
 });
 
 test("segment preview reads the count and sample from one database call", async () => {
