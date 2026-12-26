@@ -414,6 +414,7 @@ export const rpcResults = {
   get_crm_contact_stats: [{ total_count: crmContacts.length, lead_count: crmContacts.filter(row => row.status === "lead").length }],
   get_marketing_overview_metrics: [],
   get_marketing_campaign_metrics: [],
+  get_marketing_campaign_set_metrics: [],
 };
 
 export const CRM_TOTAL_CONTACTS = crmContacts.length;
