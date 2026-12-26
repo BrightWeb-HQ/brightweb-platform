@@ -311,6 +311,7 @@ test("published platform scaffolds resolved supabase migrations for the selected
       "0034_core__20261215113552_enforce_live_sessions.sql",
       "0035_core__20261215115125_protect_realtime_and_storage_sessions.sql",
       "0036_core__20261215120340_activity_staff_policy_initplan.sql",
+      "0037_crm__20261226100000_crm_status_log_staff_policy_initplan.sql",
     ],
   );
 
