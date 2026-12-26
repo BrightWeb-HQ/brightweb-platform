@@ -55,6 +55,42 @@ export async function checkSessions({ db, connect, check, identity, waitForLock 
     await assert.rejects(caller.query('SELECT * FROM auth.sessions'), error => error.code === '42501');
   });
 
+  // requireServerUserAccess reads the profile through this function instead of
+  // the RLS-filtered table, so both must agree for every kind of caller.
+  await check('Profile lookup function matches the profile table under RLS for every kind of caller', async () => {
+    const caller = await connect('authenticated'), anonymous = await connect('anon');
+    const lookup = async (client, sub) => {
+      await client.query("SELECT set_config('request.jwt.claim.sub',$1,false), set_config('request.jwt.claims',$2,false)",
+        [sub, JSON.stringify({ sub, role: 'authenticated' })]);
+      const table = await client.query('SELECT id FROM profiles WHERE user_id=$1', [sub || null]);
+      const fn = await client.query('SELECT current_profile_id() AS id');
+      assert.equal(fn.rows[0].id, table.rows[0]?.id ?? null);
+      return fn.rows[0].id;
+    };
+    const people = {};
+    for (const role of ['admin', 'staff', 'client']) {
+      people[role] = await identity();
+      await db.query('UPDATE user_role_assignments SET role_code=$2 WHERE profile_id=$1', [people[role].profileId, role]);
+    }
+    people.unassigned = await identity();
+    await db.query('DELETE FROM user_role_assignments WHERE profile_id=$1', [people.unassigned.profileId]);
+    people.banned = await identity();
+    await db.query("UPDATE auth.users SET banned_until=now() + interval '1 day' WHERE id=$1", [people.banned.userId]);
+    for (const { userId, profileId } of Object.values(people)) assert.equal(await lookup(caller, userId), profileId);
+
+    await db.query("UPDATE user_role_assignments SET role_code='client' WHERE profile_id=$1", [people.admin.profileId]);
+    assert.equal(await lookup(caller, people.admin.userId), people.admin.profileId);
+    const removed = await identity();
+    await db.query('DELETE FROM profiles WHERE id=$1', [removed.profileId]);
+    assert.equal(await lookup(caller, removed.userId), null);
+    assert.equal(await lookup(caller, randomUUID()), null);
+    assert.equal(await lookup(anonymous, ''), null);
+
+    // GET requests may only call functions that cannot write.
+    const { rows } = await db.query("SELECT provolatile FROM pg_proc WHERE oid='public.current_profile_id()'::regprocedure");
+    assert.equal(rows[0].provolatile, 's');
+  });
+
   await check('Activity checks staff and session once per statement while filtering individual events', async () => {
     const { userId, profileId } = await identity(), sessionId = randomUUID();
     const marker = randomUUID();
