@@ -272,6 +272,23 @@ test("notification endpoint replacement clears feed state and rejects stale dism
   assert.equal(h.calls.at(-1)!.method, "DELETE");
 });
 
+test("dismissing from a capped unread count never shows a made-up exact number", async t => {
+  const h = await notificationHarness(t);
+  await act(async () => h.state().onOpenChange!(false));
+  const summary = async (unreadCount: number) => {
+    await act(async () => { h.window.dispatchEvent(new Event("brightweb:notifications:refresh")); });
+    await act(async () => { for (const call of h.calls) if (call.url === "/old?limit=0") call.resolve(Response.json({ items: [], unreadCount, seenAt: null })); });
+    await act(async () => h.calls.findLast(call => call.url === "/old?limit=0")!.resolve(Response.json({ items: [], unreadCount, seenAt: null })));
+  };
+  await summary(100);
+  assert.equal(h.state().unreadCount, 100);
+  await act(async () => h.state().onDismiss!("one"));
+  assert.equal(h.state().unreadCount, 100);
+  await summary(99);
+  await act(async () => h.state().onDismiss!("two"));
+  assert.equal(h.state().unreadCount, 98);
+});
+
 test("closed notification feed replacement clears old items while only loading the new summary", async t => {
   const h = await notificationHarness(t);
   await act(async () => h.state().onOpenChange!(false));
