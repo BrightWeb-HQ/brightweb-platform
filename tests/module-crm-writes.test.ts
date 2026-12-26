@@ -6,7 +6,9 @@ import {
   setCrmContactStatus,
   updateCrmContact,
 } from "../packages/module-crm/src/server.ts";
+import { CRM_BULK_CONCURRENCY } from "../packages/module-crm/src/bulk.ts";
 import {
+  createCrmContactsDeleteHandler,
   createCrmContactsPatchHandler,
   createCrmContactsPostHandler,
 } from "../packages/module-crm/src/http.ts";
@@ -132,6 +134,68 @@ test("bulkSetCrmContactStatus applies the RPC once per distinct contact", async 
   ]);
   assert.deepEqual(rpcCalls.map((call) => call.name), ["set_crm_status", "set_crm_status"]);
   assert.deepEqual(rpcCalls.map((call) => call.args.p_contact_id).sort(), [firstId, secondId]);
+});
+
+test("bulk CRM writes run a few contacts at a time and keep each result in its place", async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`);
+  const missingId = ids[1];
+  const failingId = ids[4];
+  const expected = ids.map((id) => id === missingId
+    ? { id, ok: false, code: "CONTACT_NOT_FOUND" }
+    : id === failingId
+      ? { id, ok: false, code: "WRITE_FAILED" }
+      : { id, ok: true });
+
+  let active = 0;
+  let peak = 0;
+  // Earlier contacts take longer, so results finish out of order.
+  async function slowWrite(id: string) {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, (ids.length - ids.indexOf(id)) * 2));
+    active -= 1;
+  }
+
+  const { supabase, rpcCalls } = createStatusSupabase(ids.filter((id) => id !== missingId).map((id) => contact(id)));
+  const statusSupabase = {
+    ...supabase,
+    async rpc(name: string, args: Record<string, unknown>) {
+      const id = String(args.p_contact_id);
+      await slowWrite(id);
+      if (id === failingId) return { data: null, error: { message: "provider failure" } };
+      return supabase.rpc(name, args);
+    },
+  };
+  const deleteHandler = createCrmContactsDeleteHandler({
+    getAccess: async () => ({ ok: true as const, supabase: {}, profileId: "profile-1", role: "staff" }),
+    deleteContact: async (_supabase: never, id: string) => {
+      await slowWrite(id);
+      if (id === missingId) throw new Error("CRM contact not found.");
+      if (id === failingId) throw new Error("provider failure");
+      return { deletedId: id };
+    },
+  } as never);
+
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await bulkSetCrmContactStatus(statusSupabase as never, ids, "won"), expected);
+    assert.equal(rpcCalls.length, 10);
+    assert.equal(peak, CRM_BULK_CONCURRENCY);
+
+    peak = 0;
+    const response = await deleteHandler(new Request("http://localhost/api/crm/contacts", {
+      method: "DELETE",
+      body: JSON.stringify({ contactIds: ids }),
+    }));
+    assert.deepEqual((await response.json()).data, {
+      outcomes: expected,
+      summary: { requested: 12, succeeded: 10, failed: 2 },
+    });
+    assert.equal(peak, CRM_BULK_CONCURRENCY);
+  } finally {
+    console.error = originalError;
+  }
 });
 
 test("CRM POST and PATCH handlers reject non-staff access before writes", async () => {
