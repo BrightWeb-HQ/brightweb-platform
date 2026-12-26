@@ -121,6 +121,8 @@ The Admin package also owns the portal invitation lifecycle: list, create, revok
 
 Generated apps mount `handleAdminUserInvitationsGetRequest`, `handleAdminUserInvitationsPostRequest`, and `handleAdminUserInvitationDeleteRequest` under `/api/admin/users/invitations`.
 
+The packaged admin UI sends `x-brightweb-include: organization-invitations` with its list request. The handler then adds `organizationInvitations` (every organization's invitations, up to 5,000) to the response. Requests without the header get the same response as before. When the field is missing, for example because Organizations is not installed or there are more than 5,000 invitations, the UI reads the first 100 organizations one by one.
+
 ### Shell registration
 
 If your app uses `@brightweblabs/app-shell`, the Admin starter also wires `adminModuleRegistration` into the shell configuration so admin nav and toolbar surfaces appear in the platform runtime.
