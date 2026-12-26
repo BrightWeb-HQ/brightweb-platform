@@ -7,7 +7,6 @@ import {
   type AppActivityRealtimePayload,
 } from "@brightweblabs/infra/realtime";
 import {
-  LIVE_REFRESH_PACE,
   createRefreshScheduler,
   type RefreshScheduler,
   type RefreshSchedulerOptions,
@@ -182,7 +181,7 @@ export function ShellRealtimeBridge({
     // Each callback returns false when the current page has nothing to refresh,
     // so events for other pages never hold back this one.
     const live = (run: RefreshSchedulerOptions["run"], delayMs = 250) =>
-      createRefreshScheduler({ run, delayMs, ...LIVE_REFRESH_PACE });
+      createRefreshScheduler({ run, delayMs });
 
     const refreshRoute = () =>
       new Promise<void>((resolve) => {

@@ -8,7 +8,6 @@ import {
 } from "@brightweblabs/app-shell";
 import type { AppActivityRealtimePayload } from "@brightweblabs/infra/realtime";
 import {
-  LIVE_REFRESH_PACE,
   createRefreshScheduler,
   type RefreshScheduler,
 } from "@brightweblabs/infra/request-observability";
@@ -71,10 +70,13 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
 
   useEffect(() => {
     if (!hasAuthoritativeInitialActivity) return;
-    // A page refresh can finish after a newer live load; never step back to its older entries.
+    // Older entries mean that a slow page refresh finished after a newer live load, or that
+    // the newest entry was deleted. Keep what is shown and let a new load decide.
     const shown = shownRef.current;
     if (shown.projectId !== projectId || newestActivityAt(initialActivity) >= newestActivityAt(shown.items)) {
       showActivity(initialActivity, initialActivityTotal);
+    } else {
+      liveRefreshRef.current?.request();
     }
     setLoading(false);
     setShouldLoad(true);
@@ -109,7 +111,6 @@ export function ProjectActivityCard({ projectId, initialActivity, initialActivit
   useEffect(() => {
     let isCurrent = true;
     const liveRefresh = createRefreshScheduler({
-      ...LIVE_REFRESH_PACE,
       run: () => {
         const generation = ++requestGenerationRef.current;
         return loadPreview()

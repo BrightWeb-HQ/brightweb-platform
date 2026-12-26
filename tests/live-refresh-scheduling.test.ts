@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { APP_ACTIVITY_REALTIME_EVENT } from "../packages/app-shell/src/realtime.tsx";
-import { LIVE_REFRESH_PACE, createRefreshScheduler } from "../packages/infra/src/request-observability.ts";
+import { createRefreshScheduler } from "../packages/infra/src/request-observability.ts";
 import { ProjectActivityCard } from "../packages/module-projects/src/ui/project-activity-card.tsx";
 import { ProjectRecentActivity } from "../packages/module-projects/src/ui/project-recent-activity.tsx";
 import { ProjectsUiProvider } from "../packages/module-projects/src/ui/context.tsx";
@@ -28,38 +28,83 @@ function browserGlobals(t: test.TestContext) {
   });
   return window;
 }
+type PageState = { window: EventTarget; document: EventTarget & { visibilityState?: string }; navigator: { onLine: boolean } };
 const settle = async () => { for (let index = 0; index < 5; index += 1) await Promise.resolve(); };
 
-test("the first live refresh is prompt, a steady stream is limited, and one refresh follows the last event", (t) => {
+test("the first live refresh is prompt, a steady stream is spaced by how long refreshes take, and one follows the last event", async (t) => {
   const time = clock(t);
-  const runs: number[] = [];
-  const scheduler = createRefreshScheduler({ run: () => { runs.push(time.now()); }, delayMs: 250, ...LIVE_REFRESH_PACE });
-  for (let index = 0; index < 100; index += 1) { scheduler.request(); time.tick(300); }
-  const lastEventAt = 99 * 300;
-  time.tick(5_000);
-  assert.equal(runs[0], 250);
-  assert.ok(runs.length <= 18, `${runs.length} refreshes for 100 events`);
-  assert.ok(runs.at(-1)! >= lastEventAt && runs.at(-1)! <= lastEventAt + 2_000);
-  for (let index = 1; index < runs.length; index += 1) assert.ok(runs[index] - runs[index - 1] <= 2_100, "a stream must not postpone refreshes");
+  const stream = async (durationMs: number) => {
+    const runs: number[] = [];
+    const startedAt = time.now();
+    const scheduler = createRefreshScheduler({ run: () => { runs.push(time.now() - startedAt); return new Promise((resolve) => setTimeout(resolve, durationMs)); }, delayMs: 250 });
+    const step = async (ms: number) => { for (let left = ms; left > 0; left -= 50) { time.tick(50); await settle(); } };
+    for (let index = 0; index < 100; index += 1) { scheduler.request(); await step(300); }
+    await step(10_000);
+    const gaps = runs.slice(1).map((at, index) => at - runs[index]);
+    assert.equal(runs[0], 250);
+    assert.ok(runs.at(-1)! >= 99 * 300, "one refresh starts after the last event");
+    return { shortest: Math.min(...gaps), longest: Math.max(...gaps) };
+  };
+  const fast = await stream(100);
+  assert.ok(fast.shortest >= 500 && fast.longest <= 850, JSON.stringify(fast));
+  const medium = await stream(600);
+  assert.ok(medium.shortest >= 1_200 && medium.longest <= 1_550, JSON.stringify(medium));
+  const slow = await stream(3_000);
+  assert.ok(slow.shortest >= 3_000 && slow.longest <= 3_350, JSON.stringify(slow));
 });
 
 test("two changes one second apart both refresh without extra delay", (t) => {
   const time = clock(t);
   const runs: number[] = [];
-  const scheduler = createRefreshScheduler({ run: () => { runs.push(time.now()); }, delayMs: 250, ...LIVE_REFRESH_PACE });
+  const scheduler = createRefreshScheduler({ run: () => { runs.push(time.now()); }, delayMs: 250 });
   scheduler.request(); time.tick(1_000); scheduler.request(); time.tick(1_000);
   assert.deepEqual(runs, [250, 1_250]);
 });
 
+for (const [name, pause, resume] of [
+  ["hidden", (page: PageState) => { page.document.visibilityState = "hidden"; }, (page: PageState) => { page.document.visibilityState = "visible"; page.document.dispatchEvent(new Event("visibilitychange")); }],
+  ["offline", (page: PageState) => { page.navigator.onLine = false; }, (page: PageState) => { page.navigator.onLine = true; page.window.dispatchEvent(new Event("online")); }],
+] as const) {
+  test(`refreshes wait while the page is ${name}, then one runs at once`, (t) => {
+    const time = clock(t);
+    const window = browserGlobals(t);
+    const page: PageState = { window, document: globalThis.document as never, navigator: { onLine: true } };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: page.navigator });
+    t.after(() => Object.defineProperty(globalThis, "navigator", previous));
+    let runs = 0;
+    const scheduler = createRefreshScheduler({ run: () => { runs += 1; }, delayMs: 250 });
+
+    scheduler.request();
+    pause(page); // The timer is already running.
+    for (let index = 0; index < 20; index += 1) { time.tick(300); scheduler.request(); }
+    assert.equal(runs, 0);
+    resume(page);
+    assert.equal(runs, 1);
+    time.tick(5_000);
+    assert.equal(runs, 1, "many held requests share one refresh");
+
+    pause(page);
+    resume(page);
+    assert.equal(runs, 1, "nothing was asked for");
+
+    pause(page);
+    scheduler.request(); time.tick(1_000);
+    scheduler.cancel();
+    resume(page); time.tick(5_000);
+    assert.equal(runs, 1, "a cancelled refresh does not come back");
+  });
+}
+
 test("a refresh requested in flight runs once afterwards, also when the first one fails", async (t) => {
-  clock(t);
+  const time = clock(t);
   const settlers: Array<(ok: boolean) => void> = [];
   const scheduler = createRefreshScheduler({ run: () => new Promise((resolve, reject) => settlers.push((ok) => ok ? resolve(null) : reject(new Error("offline")))) });
   scheduler.request(); scheduler.request(); scheduler.request();
   assert.equal(settlers.length, 1);
-  settlers[0](false); await settle();
+  settlers[0](false); await settle(); time.tick(500);
   assert.equal(settlers.length, 2);
-  settlers[1](true); await settle();
+  settlers[1](true); await settle(); time.tick(5_000);
   assert.equal(settlers.length, 2);
 });
 
@@ -88,7 +133,7 @@ test("skipped refreshes, page changes and cancellation leave no wait or timer be
   const time = clock(t);
   const runs: number[] = [];
   let relevant = false;
-  const scheduler = createRefreshScheduler({ run: () => { if (!relevant) return false; runs.push(time.now()); }, delayMs: 250, intervalMs: 2_000 });
+  const scheduler = createRefreshScheduler({ run: () => { if (!relevant) return false; runs.push(time.now()); }, delayMs: 250 });
   scheduler.request(); time.tick(250);
   relevant = true;
   scheduler.request(); time.tick(250);
@@ -121,7 +166,7 @@ test("the project activity card keeps one request in flight, ignores other proje
   assert.equal(answers.length, 1, "a single event refreshes at once");
   for (let index = 0; index < 5; index += 1) { await emit("one"); await act(async () => time.tick(300)); }
   assert.equal(answers.length, 1);
-  await act(async () => answers[0](1));
+  await act(async () => { answers[0](1); await settle(); time.tick(2_000); });
   assert.equal(total(), 1, "a slow answer still reaches the screen during a burst");
   assert.equal(answers.length, 2);
   await act(async () => answers[1](6));
@@ -132,28 +177,43 @@ test("the project activity card keeps one request in flight, ignores other proje
   assert.equal(answers.length, 2, "leaving the page cancels the pending refresh");
 });
 
-test("a slow page refresh never puts older entries back on the project activity card", async (t) => {
-  clock(t);
+test("older page data makes the project activity card load again instead of stepping back or keeping a deleted entry", async (t) => {
+  const time = clock(t);
   const window = browserGlobals(t);
   const entries = (minute: number) => [{ id: String(minute), createdAt: `2026-01-01T00:0${minute}:00Z`, eventType: "task_updated", actorProfileId: null, actorLabel: null, summary: "", payload: {} }];
-  const client = { queryProjectActivity: async () => ({ items: entries(3), total: 3 }) };
+  let stored = 3;
+  let loads = 0;
+  const client = { queryProjectActivity: async () => { loads += 1; return { items: entries(stored), total: stored }; } };
   const page = (projectId: string, minute: number) => React.createElement(ProjectsUiProvider, { client } as never,
     React.createElement(ProjectActivityCard, { projectId, initialActivity: entries(minute), initialActivityTotal: minute }));
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(page("one", 1)); });
   const total = () => renderer.root.findByType(ProjectRecentActivity).props.total;
   const pageRefresh = (projectId: string, minute: number) => act(async () => renderer.update(page(projectId, minute)));
+  const wait = () => act(async () => { time.tick(2_000); await settle(); });
 
   await act(async () => {
     window.dispatchEvent(new CustomEvent(APP_ACTIVITY_REALTIME_EVENT, { detail: { new: { domain: "projects", payload: { project_id: "one" } } } }));
     await settle();
   });
   assert.equal(total(), 3);
+  assert.equal(loads, 1);
   await pageRefresh("one", 2);
-  assert.equal(total(), 3, "older server data is ignored");
+  assert.equal(total(), 3, "older server data is not shown");
+  await wait();
+  assert.equal(total(), 3, "the entry still exists, so it stays");
+  assert.equal(loads, 2, "one new load settles it");
+
+  stored = 2; // The newest entry was deleted and no live event said so.
+  await pageRefresh("one", 2);
+  await wait();
+  assert.equal(total(), 2, "a deleted entry leaves the screen");
+
   await pageRefresh("one", 4);
   assert.equal(total(), 4, "newer server data is shown");
   await pageRefresh("two", 1);
   assert.equal(total(), 1, "another project always shows its own data");
+  await wait();
+  assert.equal(loads, 3);
   await act(async () => renderer.unmount());
 });
