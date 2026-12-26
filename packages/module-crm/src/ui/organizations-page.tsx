@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Building2 } from "lucide-react";
 import { toast } from "sonner";
-import { useShellAction } from "@brightweblabs/app-shell";
+import { useShellAction, useShellNavigate } from "@brightweblabs/app-shell";
 import { Badge, EmptyState, Skeleton, SurfaceCard, Table, TableBody, TableCell, TableHead, TableHeader, TablePagination, TableRow } from "@brightweblabs/ui";
 import { createCrmUiClient } from "./client";
 import { consumeCrmCreateIntent } from "./create-intent";
@@ -14,6 +14,7 @@ import type { CrmNavigationConfig, CrmOrganization, CrmUiClient } from "./types"
 
 export function CrmOrganizationsPage({ client: providedClient, navigation }: { client?: CrmUiClient; navigation?: CrmNavigationConfig }) {
   const client = useMemo(() => providedClient ?? createCrmUiClient(), [providedClient]);
+  const navigate = useShellNavigate();
   const [organizations, setOrganizations] = useState<CrmOrganization[]>([]);
   const [contactCounts, setContactCounts] = useState(new Map<string, number>());
   const [selected, setSelected] = useState<CrmOrganization | null>(null);
@@ -69,7 +70,7 @@ export function CrmOrganizationsPage({ client: providedClient, navigation }: { c
   const openContact = (contact: { id: string }) => {
     const url = new URL(navigation?.contactHref?.(contact.id) ?? navigation?.contactsHref ?? "/crm", window.location.origin);
     if (!navigation?.contactHref?.(contact.id)) url.searchParams.set("contact", contact.id);
-    window.location.assign(`${url.pathname}${url.search}${url.hash}`);
+    navigate(url.href);
   };
 
   const industries = useMemo(() => Array.from(new Set(organizations.map((organization) => organization.industry).filter((value): value is string => Boolean(value)))).sort((a, b) => a.localeCompare(b, "pt-PT")), [organizations]);
@@ -83,7 +84,7 @@ export function CrmOrganizationsPage({ client: providedClient, navigation }: { c
   useShellAction(CRM_UI_EVENTS.createContact, () => {
     const url = new URL(navigation?.contactsHref ?? "/crm", window.location.origin);
     url.searchParams.set("create", "contact");
-    window.location.assign(`${url.pathname}${url.search}${url.hash}`);
+    navigate(url.href);
   });
   useShellAction<{ search?: string } | undefined>(CRM_UI_EVENTS.organizationSetSearch, (detail) => setSearch(detail?.search ?? ""));
   useShellAction<{ industry?: string | null; sort?: "name" | "industry" | "location" } | undefined>(CRM_UI_EVENTS.organizationSetFilters, (detail) => { setIndustry(detail?.industry ?? null); setSort(detail?.sort ?? "name"); });
