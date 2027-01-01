@@ -8,3 +8,5 @@ export const sheetBodyClassName='',sheetFooterClassName='',sheetHeaderClassName=
 export const sheetAccentTextareaClassName='',sheetDatePickerButtonClassName='',sheetEditControlClassName='',sheetFieldLabelClassName='',sheetSectionClassName='',sheetSectionEditingClassName='',sheetSectionHeaderClassName='',sheetSectionHeaderEditingClassName='',sheetSectionTitleClassName='',sheetViewControlClassName='';
 
 export const AlertDialog='AlertDialog',AlertDialogAction='AlertDialogAction',AlertDialogCancel='AlertDialogCancel',AlertDialogContent='AlertDialogContent',AlertDialogDescription='AlertDialogDescription',AlertDialogFooter='AlertDialogFooter',AlertDialogHeader='AlertDialogHeader',AlertDialogTitle='AlertDialogTitle';
+export const ActivityMessage = "ActivityMessage", Badge = "Badge", Card = "Card";
+export const Tooltip = "Tooltip", TooltipContent = "TooltipContent", TooltipTrigger = "TooltipTrigger";
