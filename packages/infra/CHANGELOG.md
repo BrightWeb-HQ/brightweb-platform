@@ -1,5 +1,12 @@
 # @brightweblabs/infra
 
+## 0.7.2
+
+### Patch Changes
+
+- 578769d: Refresh less often while live activity keeps arriving. The first event still refreshes as quickly as before. During a steady stream, refreshes are spaced by how long the last one took, between half a second and two seconds apart, and one always follows the last event. The CRM dashboard, the project page and the project activity card also wait for a live refresh in flight instead of starting another, so slow responses reach the screen during a burst. While the browser tab is hidden or offline, live refreshes wait and run once when the tab is visible and online again. Refreshes after saving, searching or filtering stay immediate.
+- dba247f: Build and test against Next.js 16.4.5, which contains the current Next.js security fixes. This changes a development dependency only: runtime dependencies and the supported `next` peer range (`^16.0.0`) stay the same. New apps start on the matching package versions.
+
 ## 0.7.1
 
 ### Patch Changes

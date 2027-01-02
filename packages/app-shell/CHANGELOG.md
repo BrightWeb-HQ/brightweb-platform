@@ -1,5 +1,21 @@
 # @brightweblabs/app-shell
 
+## 0.17.0
+
+### Minor Changes
+
+- 262aa2f: CRM buttons that move between Contacts and Organizations now navigate inside the app instead of reloading it. The new `useShellNavigate` hook in app-shell opens same-origin pages with the Next.js router and leaves other origins, links to the current page, and UI rendered outside the App Router to the browser.
+
+### Patch Changes
+
+- 578769d: Refresh less often while live activity keeps arriving. The first event still refreshes as quickly as before. During a steady stream, refreshes are spaced by how long the last one took, between half a second and two seconds apart, and one always follows the last event. The CRM dashboard, the project page and the project activity card also wait for a live refresh in flight instead of starting another, so slow responses reach the screen during a burst. While the browser tab is hidden or offline, live refreshes wait and run once when the tab is visible and online again. Refreshes after saving, searching or filtering stay immediate.
+- e4b26d4: Stop counting unread notifications at 100. A new core migration makes `current_notification_summary` return an exact `unread_count` up to 99, and 100 for "100 or more", instead of permission-checking the whole activity feed on every poll. The alerts menu label and its screen-reader text now say "99+" above 99. Either side can be updated first: an older app shell with the new migration announces 100 when there are more.
+- 2a41d85: Refresh the current page and staff notifications when live updates reconnect. Changes missed during a connection drop now appear without waiting for another event or a manual reload. Hidden or offline tabs still wait until they are visible and online.
+- dba247f: Build and test against Next.js 16.4.5, which contains the current Next.js security fixes. This changes a development dependency only: runtime dependencies and the supported `next` peer range (`^16.0.0`) stay the same. New apps start on the matching package versions.
+- Updated dependencies [578769d]
+- Updated dependencies [dba247f]
+  - @brightweblabs/infra@0.7.2
+
 ## 0.16.6
 
 ### Patch Changes

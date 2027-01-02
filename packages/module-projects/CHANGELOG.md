@@ -1,5 +1,26 @@
 # @brightweblabs/module-projects
 
+## 0.21.3
+
+### Patch Changes
+
+- 578769d: Refresh less often while live activity keeps arriving. The first event still refreshes as quickly as before. During a steady stream, refreshes are spaced by how long the last one took, between half a second and two seconds apart, and one always follows the last event. The CRM dashboard, the project page and the project activity card also wait for a live refresh in flight instead of starting another, so slow responses reach the screen during a burst. While the browser tab is hidden or offline, live refreshes wait and run once when the tab is visible and online again. Refreshes after saving, searching or filtering stay immediate.
+- 735cfd5: Open projects and finish task and milestone saves faster in apps with a long project history. A new Projects migration adds an index and a `get_project_activity` function, so a project's activity is found without permission-checking every project event in the app. Who can see an event does not change. The package keeps working before the migration is applied: it falls back to the previous queries.
+- 2a41d85: Retry the exact page that failed to load in project activity while keeping earlier entries in view. Closing the activity sheet or switching projects clears the error and prevents late responses from changing the new list.
+- d71681d: Load the project dashboard once instead of twice when a project is saved, and stop reloading a list nobody reads when a task is changed or deleted or a milestone is created, changed or deleted. Responses are unchanged.
+- 700f220: Keep the project task board responsive on large projects. Typing in the task form or the blocked reason no longer re-renders every card on the board, and dragging across columns only updates the columns.
+- dba247f: Build and test against Next.js 16.4.5, which contains the current Next.js security fixes. This changes a development dependency only: runtime dependencies and the supported `next` peer range (`^16.0.0`) stay the same. New apps start on the matching package versions.
+- Updated dependencies [262aa2f]
+- Updated dependencies [578769d]
+- Updated dependencies [e4b26d4]
+- Updated dependencies [9d293b2]
+- Updated dependencies [2a41d85]
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.17.0
+  - @brightweblabs/infra@0.7.2
+  - @brightweblabs/core-auth@0.12.5
+  - @brightweblabs/module-orgs@0.8.1
+
 ## 0.21.2
 
 ### Patch Changes

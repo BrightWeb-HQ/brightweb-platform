@@ -1,5 +1,23 @@
 # @brightweblabs/module-admin
 
+## 0.11.0
+
+### Minor Changes
+
+- 380975f: Load the invitations of every organization on the users page in one request instead of one per organization. The page now also shows invitations for organizations beyond the first 100, up to 5,000 invitations in total. No app route changes are needed: the existing `GET /api/admin/users/invitations` response only gains `organizationInvitations` when the packaged UI asks for it, and the UI falls back to the previous requests when the field is missing. `next` is now a declared peer dependency, as in the other server packages.
+
+### Patch Changes
+
+- Updated dependencies [262aa2f]
+- Updated dependencies [578769d]
+- Updated dependencies [e4b26d4]
+- Updated dependencies [9d293b2]
+- Updated dependencies [2a41d85]
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.17.0
+  - @brightweblabs/infra@0.7.2
+  - @brightweblabs/core-auth@0.12.5
+
 ## 0.10.0
 
 ### Minor Changes

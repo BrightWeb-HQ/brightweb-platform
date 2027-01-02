@@ -1,5 +1,24 @@
 # @brightweblabs/module-crm
 
+## 0.18.10
+
+### Patch Changes
+
+- 0fd1ae1: Bulk status changes and bulk deletes of CRM contacts finish several times faster. Contacts are now written five at a time instead of one after another; results, permissions, status history and activity events stay the same.
+- 262aa2f: CRM buttons that move between Contacts and Organizations now navigate inside the app instead of reloading it. The new `useShellNavigate` hook in app-shell opens same-origin pages with the Next.js router and leaves other origins, links to the current page, and UI rendered outside the App Router to the browser.
+- 12d9b8d: Opening a contact from an organization now works for every contact, not only those on the first page of the contacts list. A link to a contact that no longer exists, or that the user cannot see, shows the normal list. `listCrmContacts` and `GET /api/crm/contacts` accept an optional `contactId`.
+- 578769d: Refresh less often while live activity keeps arriving. The first event still refreshes as quickly as before. During a steady stream, refreshes are spaced by how long the last one took, between half a second and two seconds apart, and one always follows the last event. The CRM dashboard, the project page and the project activity card also wait for a live refresh in flight instead of starting another, so slow responses reach the screen during a burst. While the browser tab is hidden or offline, live refreshes wait and run once when the tab is visible and online again. Refreshes after saving, searching or filtering stay immediate.
+- Updated dependencies [262aa2f]
+- Updated dependencies [578769d]
+- Updated dependencies [e4b26d4]
+- Updated dependencies [9d293b2]
+- Updated dependencies [2a41d85]
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.17.0
+  - @brightweblabs/infra@0.7.2
+  - @brightweblabs/core-auth@0.12.5
+  - @brightweblabs/module-orgs@0.8.1
+
 ## 0.18.9
 
 ### Patch Changes
