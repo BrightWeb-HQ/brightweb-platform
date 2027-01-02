@@ -1,4 +1,5 @@
 import { assertMutationTargets } from "./mutation-paths.mjs";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { load as loadYaml } from "js-yaml";
 import path from "node:path";
@@ -60,6 +61,19 @@ export async function upgradeBrightwebApp(moduleKey, argvOptions = {}, runtimeOp
     return releaseSetUpgrade(moduleKey, argvOptions, runtimeOptions, performUpgrade);
   }
   return performUpgrade(moduleKey, argvOptions, runtimeOptions);
+}
+
+async function writeExclusiveAtomic(targetPath, content) {
+  const tempPath = path.join(
+    path.dirname(targetPath),
+    `.bw-tmp-${process.pid}-${randomUUID()}-${path.basename(targetPath)}`,
+  );
+  try {
+    await fs.writeFile(tempPath, content, { encoding: "utf8", flag: "wx" });
+    await fs.link(tempPath, targetPath);
+  } finally {
+    await fs.unlink(tempPath).catch(() => {});
+  }
 }
 
 async function performUpgrade(moduleKey, argvOptions, runtimeOptions) {
@@ -192,6 +206,7 @@ async function performUpgrade(moduleKey, argvOptions, runtimeOptions) {
   output.write(`bw upgrade\nPackages to update: ${plan.packageUpdates.length}\nManaged files to write: ${plan.fileWrites.length}\nObsolete managed files to remove: ${plan.fileDeletes.length}\nMigrations to append: ${migrationPlan.appends.length}\n`);
   if (plan.noticeMessage) output.write(plan.noticeMessage + "\n");
   if (migrationPlan.recovered.length) output.write(`Previously written migrations verified for recovery: ${migrationPlan.recovered.length}\n`);
+  if (plan.recoveredApiStarters?.length) output.write(`Previously written API starters verified for recovery: ${plan.recoveredApiStarters.length}\n`);
   if (throughMigration) output.write(`Migration cutoff: ${moduleKey} through ${throughMigration}\n`);
   for (const boundary of safetyBoundaries) {
     output.write(`Migration safety boundary: ${boundary.moduleKey} through ${boundary.boundary}; held ${boundary.destructiveMigration}\n`);
@@ -212,8 +227,12 @@ async function performUpgrade(moduleKey, argvOptions, runtimeOptions) {
   try {
     for (const write of plan.fileWrites) {
       await fs.mkdir(path.dirname(write.targetPath), { recursive: true });
-      await fs.writeFile(write.targetPath, write.content, { encoding: "utf8", flag: write.flag ?? "w" });
-      if (write.flag === "wx") createdNewStarters.push(write);
+      if (write.flag === "wx") {
+        await writeExclusiveAtomic(write.targetPath, write.content);
+        createdNewStarters.push(write);
+      } else {
+        await fs.writeFile(write.targetPath, write.content, { encoding: "utf8", flag: write.flag ?? "w" });
+      }
     }
     for (const deletion of plan.fileDeletes) {
       await fs.unlink(deletion.targetPath);
@@ -261,7 +280,10 @@ async function performUpgrade(moduleKey, argvOptions, runtimeOptions) {
     for (const entry of plan.recoveredApiStarters ?? []) {
       const targetPath = resolveSafeRelativePath(targetDir, entry.relativePath, "Manifest scaffold file path");
       if (protectedPaths.has(entry.relativePath) || appManifest.scaffoldFiles[entry.relativePath]) continue;
-      if (!(await pathExists(targetPath))) continue;
+      const stat = await fs.lstat(targetPath).catch(() => null);
+      if (!stat?.isFile() || await fs.readFile(targetPath, "utf8") !== entry.content) {
+        throw new Error(`Untracked app file conflicts with scaffold output: ${entry.relativePath}. Move or reconcile it explicitly before continuing.`);
+      }
       appManifest.scaffoldFiles[entry.relativePath] = {
         module: entry.moduleKey || "platform-base",
         hash: await hashFile(targetPath),

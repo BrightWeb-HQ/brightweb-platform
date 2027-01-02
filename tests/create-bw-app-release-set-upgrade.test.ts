@@ -203,10 +203,10 @@ test("a route created after preflight is never overwritten or claimed", async t 
   delete manifest.scaffoldFiles[file];
   await fs.unlink(target);
   await fs.writeFile(manifestPath, JSON.stringify(manifest));
-  const write = fs.writeFile;
-  t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
-    if (args[0] === target) await write(target, "// concurrent endpoint\n", { flag: "wx" });
-    return write(...args);
+  const link = fs.link;
+  t.mock.method(fs, "link", async (...args: Parameters<typeof link>) => {
+    if (args[1] === target) await fs.writeFile(target, "// concurrent endpoint\n", { flag: "wx" });
+    return link(...args);
   });
   await assert.rejects(upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app)), { code: "EEXIST" });
   assert.equal((await readJson(result)).status, "blocked");
@@ -222,6 +222,7 @@ test("an interrupted upgrade rolls back new API starters and recovers byte-ident
   const realApp = await fs.realpath(app);
   const firstTarget = path.join(realApp, firstRoute);
   const secondTarget = path.join(realApp, secondRoute);
+  const secondDir = path.dirname(secondTarget);
   const firstSource = await fs.readFile(firstTarget, "utf8");
   for (const file of clientTaskRoutes) {
     delete manifest.scaffoldFiles[file];
@@ -229,10 +230,13 @@ test("an interrupted upgrade rolls back new API starters and recovers byte-ident
   }
   await fs.writeFile(manifestPath, JSON.stringify(manifest));
 
-  // Case 1: write failure on route #2 rolls back newly created route #1 so retry is unblocked.
+  // Case 1: partial write failure (ENOSPC after writing partial bytes to staged temp file)
+  // leaves neither route #1, a truncated route #2, nor any temp file behind.
   const write = fs.writeFile;
   const mock = t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
-    if (args[0] === secondTarget) {
+    const filePath = String(args[0]);
+    if (path.dirname(filePath) === secondDir && path.basename(filePath).startsWith(".bw-tmp-")) {
+      await write(filePath, "// partial truncated output", { encoding: "utf8", flag: "wx" });
       const error = Object.assign(new Error("no space left"), { code: "ENOSPC" });
       throw error;
     }
@@ -241,6 +245,9 @@ test("an interrupted upgrade rolls back new API starters and recovers byte-ident
   await assert.rejects(upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app)), { code: "ENOSPC" });
   mock.mock.restore();
   await assert.rejects(fs.stat(firstTarget), { code: "ENOENT" }, "newly created starter must be rolled back on write failure");
+  await assert.rejects(fs.stat(secondTarget), { code: "ENOENT" }, "partially written starter must never be published to target");
+  const remaining = await fs.readdir(secondDir);
+  assert.deepEqual(remaining.filter(name => name.startsWith(".bw-tmp-")), [], "staged temp files must be cleaned up");
   assert.equal((await readJson(manifestPath)).scaffoldFiles[firstRoute], undefined);
 
   // Case 2: hard crash left a byte-identical route #1 on disk without manifest entry; retry adopts it.

@@ -665,7 +665,7 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
       const expectedContent = platformFiles[relativePath] ?? await fs.readFile(sourcePath, "utf8");
       const stat = await fs.lstat(targetPath);
       if (stat.isFile() && await fs.readFile(targetPath, "utf8") === expectedContent) {
-        recoveredApiStarters.push({ moduleKey, relativePath, targetPath });
+        recoveredApiStarters.push({ moduleKey, relativePath, targetPath, content: expectedContent });
       } else {
         untrackedApiPaths.push(relativePath);
       }
