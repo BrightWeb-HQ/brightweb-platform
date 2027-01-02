@@ -217,7 +217,7 @@ test("a route created after preflight is never overwritten or claimed", async t 
 test("doctor distinguishes immutable 0.27.1 replay order from fresh SQL after a release-set upgrade", async t => {
   const { root, app, setFile, result } = await platformApp(t);
   const fresh = await doctorBrightwebApp({}, runtime(app));
-  assert.ok(fresh.checks);
+  assert.ok("checks" in fresh);
   assert.ok(!fresh.checks.some((check: any) => check.id === "migration-replay-order"));
 
   const archive = path.join(REPO_ROOT, "tests/fixtures/published-upgrade/create-bw-app-0.27.1.tgz");
@@ -236,7 +236,7 @@ test("doctor distinguishes immutable 0.27.1 replay order from fresh SQL after a 
   assert.ok(upgraded.migrations.appended.every((entry: any) => entry.targetFileName > last));
   const doctor = await doctorBrightwebApp({}, runtime(historical));
   assert.equal(doctor.ok, true);
-  assert.ok(doctor.checks);
+  assert.ok("checks" in doctor);
   const warning = doctor.checks.find((check: any) => check.id === "migration-replay-order");
   assert.equal(warning?.status, "WARN");
   assert.match(warning.message, /0005_core.*user_role_assignments.*0007_admin/);
