@@ -437,6 +437,7 @@ export async function doctorBrightwebApp(argvOptions = {}, runtimeOptions = {}) 
     if (status.shipsMigrations && status.missing.length > 0) migrationProblems.push(`${key}: ${status.missing.join(", ")}`);
   }
   add(migrationProblems.length ? "FAIL" : "PASS", "migrations", migrationProblems.join("; ") || "Migration cursors and flattened files agree.");
+  const verifiedFiles = new Map();
   for (const key of migrationKeys) {
     const cursor = appManifest.migrationCursor?.[key];
     if (cursor == null && appManifest.adoptionNotes?.allowUncursored) {
@@ -452,6 +453,7 @@ export async function doctorBrightwebApp(argvOptions = {}, runtimeOptions = {}) 
         && appManifest.migrationDeferrals[key].cursor === cursor,
     });
     if (!status.shipsMigrations) continue;
+    for (const entry of status.verified) verifiedFiles.set(`${key}/${entry.originalFileName}`, entry.fileName);
     const deferral = appManifest.migrationDeferrals?.[key];
     if (deferral && (!status.deferred?.length || deferral.nextMigration !== status.deferred[0] || !status.nextDeferredIsDestructive)) {
       status.issues.push(`recorded destructive deferral ${deferral.nextMigration} does not match the next destructive package migration`);
@@ -467,6 +469,13 @@ export async function doctorBrightwebApp(argvOptions = {}, runtimeOptions = {}) 
     if (status.legacyEquivalent?.length) {
       add("INFO", `migration-legacy-equivalent-${key}`, `${key}: ${status.legacyEquivalent.length} immutable historical migration file${status.legacyEquivalent.length === 1 ? " matches" : "s match"} a reviewed SQL-equivalent legacy hash.`);
     }
+  }
+  // Early generators grouped all Core SQL before Admin. Matching hashes do
+  // not guarantee that this immutable history can bootstrap an empty database.
+  const indexes = verifiedFiles.get("core/20260731130000_profile_search_indexes.sql");
+  const admin = verifiedFiles.get("admin/20260316091000_admin_v1.sql");
+  if (indexes && admin && indexes < admin) {
+    add("WARN", "migration-replay-order", `${indexes} indexes user_role_assignments before ${admin} creates it. Do not replay this history on an empty database. Use a fresh scaffold for new databases. Preserve deployed history and verify the existing schema before applying forward migrations.`);
   }
   add("WARN", "db-objects", "NOT VERIFIED: live database objects, applied migrations, and authenticated row-level permissions. Local migration provenance does not establish deployed behavior; apply pending migrations and run authenticated admin/client permission checks against the target database.");
   return finish(checks, argvOptions, appManifest, targetDir);

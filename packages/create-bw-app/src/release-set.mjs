@@ -82,6 +82,11 @@ export function evaluateReviewRequirements(result) {
   }
   for (const file of result.managedFiles.deleted) reasons.push(`managed file removed: ${file}`);
   for (const file of result.managedFiles.drifted) reasons.push(`client-modified managed file left untouched: ${file}`);
+  for (const file of result.managedFiles.missing ?? []) reasons.push(`managed file missing: ${file}`);
+  for (const file of result.managedFiles.recovered ?? []) reasons.push(`API file recovered into manifest: ${file}`);
+  for (const file of result.managedFiles.written ?? []) {
+    if (file.startsWith("app/api/")) reasons.push(`API file written: ${file}`);
+  }
   const labels = new Set(["bw-upgrade"]);
   if (result.packageChanges.some((change) => change.kind === "major")) labels.add("bw-upgrade:breaking");
   if (result.migrations.appended.length) labels.add("bw-upgrade:migrations");

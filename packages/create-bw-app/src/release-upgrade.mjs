@@ -32,7 +32,7 @@ function emptyResult(releaseSet, releaseId) {
     cliVersion: CLI_VERSION,
     packageChanges: [],
     migrations: { appended: [], recovered: [], deferred: [] },
-    managedFiles: { written: [], deleted: [], drifted: [], missing: [], protected: [] },
+    managedFiles: { written: [], recovered: [], deleted: [], drifted: [], missing: [], protected: [] },
     review: { required: true, reasons: [], labels: ["bw-upgrade", "bw-upgrade:needs-review"] },
   };
 }
@@ -127,15 +127,17 @@ export async function releaseSetUpgrade(moduleKey, argvOptions, runtimeOptions, 
     result.migrations.deferred = migrationPlan.deferred.map((entry) => ({ moduleKey: entry.moduleKey, fileName: entry.fileName, destructive: entry.destructive === true }));
     result.managedFiles = {
       written: plan.fileWrites.map((entry) => entry.relativePath),
+      recovered: (plan.recoveredApiStarters ?? []).map((entry) => entry.relativePath),
       deleted: plan.fileDeletes.map((entry) => entry.relativePath),
       drifted: upgrade.drifted,
       missing: upgrade.missing,
       protected: upgrade.intentional ?? [],
     };
     const changed = result.packageChanges.length + result.managedFiles.written.length
-      + result.managedFiles.deleted.length + result.migrations.appended.length + result.migrations.recovered.length;
+      + result.managedFiles.recovered.length + result.managedFiles.deleted.length
+      + result.migrations.appended.length + result.migrations.recovered.length;
     result.status = changed === 0 ? "no-op" : upgrade.dryRun ? "planned" : "upgraded";
-    result.review = changed === 0
+    result.review = changed === 0 && result.managedFiles.missing.length === 0
       ? { required: false, reasons: [], labels: [] }
       : evaluateReviewRequirements(result);
     output.write(`bw upgrade --release-set ${releaseId}: ${result.status}${result.review.required ? ` (review required: ${result.review.reasons.length} reason${result.review.reasons.length === 1 ? "" : "s"})` : ""}\n`);

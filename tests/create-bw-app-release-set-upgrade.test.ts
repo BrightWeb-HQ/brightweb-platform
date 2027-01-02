@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createBrightwebClientApp } from "../packages/create-bw-app/src/generator.mjs";
+import { doctorBrightwebApp } from "../packages/create-bw-app/src/doctor.mjs";
 import { upgradeBrightwebApp } from "../packages/create-bw-app/src/upgrade.mjs";
 import { runBwCli } from "../packages/create-bw-app/src/bw.mjs";
 import {
@@ -63,6 +65,236 @@ async function writeSet(root: string, packages: Record<string, unknown>) {
 
 const runtime = (app: string) => ({ targetDir: app, workspaceRoot: REPO_ROOT, fetchImpl: forbiddenFetch });
 const readJson = async (file: string) => JSON.parse(await fs.readFile(file, "utf8"));
+
+const clientTaskRoutes = [
+  "app/api/projects/[id]/client-tasks/route.ts",
+  "app/api/projects/[id]/client-tasks/[itemId]/route.ts",
+  "app/api/account/projects/[id]/tasks/route.ts",
+  "app/api/account/projects/[id]/tasks/[itemId]/route.ts",
+];
+
+test("release-set upgrades install and track new Projects API routes without refreshing other starters", async t => {
+  const { app, setFile, result } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  manifest.app.scaffoldedWith = "create-bw-app@0.27.1";
+  const page = "app/(shell)/account/perfil/page.tsx";
+  for (const file of [...clientTaskRoutes, page]) {
+    delete manifest.scaffoldFiles[file];
+    await fs.unlink(path.join(app, file));
+  }
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  const before = await snapshot(app);
+  const args = ["upgrade", "--release-set", setFile, "--result-file", result, "--target-dir", app];
+  await runBwCli([...args, "--dry-run"], runtime(app));
+  const plan = await readJson(result);
+  assert.equal(plan.status, "planned");
+  assert.deepEqual(await snapshot(app), before);
+  await runBwCli(args, runtime(app));
+  const first = await readJson(result);
+  assert.equal(first.status, "upgraded");
+  assert.deepEqual(first.managedFiles, plan.managedFiles);
+  assert.equal(first.review.required, true);
+  assert.ok(first.review.labels.includes("bw-upgrade:needs-review"));
+  assert.ok(!first.review.labels.includes("bw-upgrade:auto-merge-eligible"));
+  const upgraded = await readJson(manifestPath);
+  for (const file of clientTaskRoutes) {
+    const source = await fs.readFile(path.join(REPO_ROOT, "packages/create-bw-app/template/modules/projects", file));
+    assert.deepEqual(await fs.readFile(path.join(app, file)), source);
+    assert.deepEqual(upgraded.scaffoldFiles[file], {
+      module: "projects", hash: "sha256:" + createHash("sha256").update(source).digest("hex"), status: "current",
+    });
+    assert.ok(first.managedFiles.written.includes(file));
+    assert.ok(!first.managedFiles.missing.includes(file));
+    assert.ok(first.review.reasons.some((reason: string) => reason.endsWith(file)));
+  }
+  await assert.rejects(fs.stat(path.join(app, page)), { code: "ENOENT" });
+  const after = await snapshot(app);
+  await runBwCli(args, runtime(app));
+  const second = await readJson(result);
+  assert.equal(second.status, "no-op");
+  assert.deepEqual(second.managedFiles.written, []);
+  assert.equal(second.review.required, false);
+  assert.deepEqual(await snapshot(app), after);
+});
+
+test("tracked deletions and skipped API routes stay missing and require review even on a no-op retry", async t => {
+  const { app, setFile, result } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  const [deleted, skipped, owned] = clientTaskRoutes;
+  const generated = "app/api/organizations/route.ts";
+  const missing = [deleted, skipped, generated];
+  for (const file of missing) await fs.unlink(path.join(app, file));
+  manifest.scaffoldFiles[skipped].intent = "skipped";
+  manifest.scaffoldFiles[owned].intent = "owned";
+  await fs.writeFile(path.join(app, owned), "// custom endpoint\n");
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  for (const status of ["upgraded", "no-op"]) {
+    await upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app));
+    const recorded = await readJson(result);
+    assert.equal(recorded.status, status);
+    assert.equal(recorded.review.required, true);
+    assert.ok(recorded.review.labels.includes("bw-upgrade:needs-review"));
+    assert.ok(recorded.managedFiles.protected.includes(skipped));
+    assert.ok(recorded.managedFiles.protected.includes(owned));
+    assert.equal(await fs.readFile(path.join(app, owned), "utf8"), "// custom endpoint\n");
+    const updated = await readJson(manifestPath);
+    for (const file of missing) {
+      await assert.rejects(fs.stat(path.join(app, file)), { code: "ENOENT" });
+      assert.deepEqual(updated.scaffoldFiles[file], manifest.scaffoldFiles[file]);
+      assert.ok(recorded.managedFiles.missing.includes(file));
+      assert.ok(recorded.review.reasons.some((reason: string) => reason.endsWith(file)));
+    }
+  }
+});
+
+test("ordinary upgrades add platform and generated API starters exclusively, once per path", async t => {
+  const { app } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  const files = ["app/api/cron/keepalive/route.ts", "app/api/organizations/route.ts"];
+  const before = await snapshot(app);
+  for (const file of files) {
+    delete manifest.scaffoldFiles[file];
+    await fs.unlink(path.join(app, file));
+  }
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  const fetchImpl = async (url: string) => ({
+    ok: true, json: async () => ({ version: release.packages[decodeURIComponent(url.split("/").at(-2)!)] }),
+  });
+  const upgrade = await upgradeBrightwebApp(undefined, {}, { ...runtime(app), fetchImpl });
+  const after = await snapshot(app);
+  const updated = await readJson(manifestPath);
+  for (const file of files) {
+    const writes = upgrade.plan.fileWrites.filter((write: any) => write.relativePath === file);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].flag, "wx");
+    assert.equal(writes[0].type, "starter");
+    assert.equal(after[file], before[file]);
+    assert.deepEqual(updated.scaffoldFiles[file], { module: "platform-base", hash: "sha256:" + before[file], status: "current" });
+  }
+});
+
+test("an untracked API collision blocks release-set upgrades before any app writes", async t => {
+  const { app, setFile, result } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  const [absent, conflict] = clientTaskRoutes;
+  delete manifest.scaffoldFiles[absent];
+  delete manifest.scaffoldFiles[conflict];
+  await fs.unlink(path.join(app, absent));
+  await fs.writeFile(path.join(app, conflict), "// existing client endpoint\n");
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  const before = await snapshot(app);
+  await assert.rejects(upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app)), /Untracked app file conflicts/);
+  const blocked = await readJson(result);
+  assert.equal(blocked.status, "blocked");
+  assert.ok(blocked.error.includes(conflict));
+  assert.deepEqual(await snapshot(app), before);
+});
+
+test("a route created after preflight is never overwritten or claimed", async t => {
+  const { app, setFile, result } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  const file = clientTaskRoutes[0];
+  const target = path.join(await fs.realpath(app), file);
+  delete manifest.scaffoldFiles[file];
+  await fs.unlink(target);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  const link = fs.link;
+  t.mock.method(fs, "link", async (...args: Parameters<typeof link>) => {
+    if (args[1] === target) await fs.writeFile(target, "// concurrent endpoint\n", { flag: "wx" });
+    return link(...args);
+  });
+  await assert.rejects(upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app)), { code: "EEXIST" });
+  assert.equal((await readJson(result)).status, "blocked");
+  assert.equal(await fs.readFile(target, "utf8"), "// concurrent endpoint\n");
+  assert.equal((await readJson(manifestPath)).scaffoldFiles[file], undefined);
+});
+
+test("an interrupted upgrade rolls back new API starters and recovers byte-identical leftovers on retry", async t => {
+  const { app, setFile, result } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  const [firstRoute, secondRoute] = clientTaskRoutes;
+  const realApp = await fs.realpath(app);
+  const firstTarget = path.join(realApp, firstRoute);
+  const secondTarget = path.join(realApp, secondRoute);
+  const secondDir = path.dirname(secondTarget);
+  const firstSource = await fs.readFile(firstTarget, "utf8");
+  for (const file of clientTaskRoutes) {
+    delete manifest.scaffoldFiles[file];
+    await fs.unlink(path.join(app, file));
+  }
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+  // Case 1: partial write failure (ENOSPC after writing partial bytes to staged temp file)
+  // leaves neither route #1, a truncated route #2, nor any temp file behind.
+  const write = fs.writeFile;
+  const mock = t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
+    const filePath = String(args[0]);
+    if (path.dirname(filePath) === secondDir && path.basename(filePath).startsWith(".bw-tmp-")) {
+      await write(filePath, "// partial truncated output", { encoding: "utf8", flag: "wx" });
+      const error = Object.assign(new Error("no space left"), { code: "ENOSPC" });
+      throw error;
+    }
+    return write(...args);
+  });
+  await assert.rejects(upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app)), { code: "ENOSPC" });
+  mock.mock.restore();
+  await assert.rejects(fs.stat(firstTarget), { code: "ENOENT" }, "newly created starter must be rolled back on write failure");
+  await assert.rejects(fs.stat(secondTarget), { code: "ENOENT" }, "partially written starter must never be published to target");
+  const remaining = await fs.readdir(secondDir);
+  assert.deepEqual(remaining.filter(name => name.startsWith(".bw-tmp-")), [], "staged temp files must be cleaned up");
+  assert.equal((await readJson(manifestPath)).scaffoldFiles[firstRoute], undefined);
+
+  // Case 2: hard crash left a byte-identical route #1 on disk without manifest entry; retry adopts it.
+  await fs.mkdir(path.dirname(firstTarget), { recursive: true });
+  await fs.writeFile(firstTarget, firstSource, "utf8");
+  await upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app));
+  const recovered = await readJson(result);
+  assert.equal(recovered.status, "upgraded");
+  assert.deepEqual(recovered.managedFiles.recovered, [firstRoute]);
+  assert.equal(recovered.review.required, true);
+  const upgradedManifest = await readJson(manifestPath);
+  for (const file of clientTaskRoutes) {
+    assert.equal(upgradedManifest.scaffoldFiles[file]?.status, "current", file);
+  }
+  await upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app));
+  const retry = await readJson(result);
+  assert.equal(retry.status, "no-op");
+  assert.equal(retry.review.required, false);
+});
+
+test("doctor distinguishes immutable 0.27.1 replay order from fresh SQL after a release-set upgrade", async t => {
+  const { root, app, setFile, result } = await platformApp(t);
+  const fresh = await doctorBrightwebApp({}, runtime(app));
+  assert.ok("checks" in fresh);
+  assert.ok(!fresh.checks.some((check: any) => check.id === "migration-replay-order"));
+
+  const archive = path.join(REPO_ROOT, "tests/fixtures/published-upgrade/create-bw-app-0.27.1.tgz");
+  execFileSync("tar", ["-xzf", archive, "-C", root]);
+  const historical = path.join(root, "historical-client");
+  const migrations = path.join(historical, "supabase/migrations");
+  const before = await snapshot(migrations);
+  await upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(historical));
+  const upgraded = await readJson(result);
+  assert.equal(upgraded.status, "upgraded");
+  for (const route of clientTaskRoutes) assert.ok(upgraded.managedFiles.written.includes(route));
+  const after = await snapshot(migrations);
+  for (const [file, hash] of Object.entries(before)) assert.equal(after[file], hash, file);
+  assert.ok(upgraded.migrations.appended.length > 0);
+  const last = Object.keys(before).sort().at(-1)!;
+  assert.ok(upgraded.migrations.appended.every((entry: any) => entry.targetFileName > last));
+  const doctor = await doctorBrightwebApp({}, runtime(historical));
+  assert.equal(doctor.ok, true);
+  assert.ok("checks" in doctor);
+  const warning = doctor.checks.find((check: any) => check.id === "migration-replay-order");
+  assert.equal(warning?.status, "WARN");
+  assert.match(warning.message, /0005_core.*user_role_assignments.*0007_admin/);
+});
 
 test("release-set upgrade pins exact versions without consulting npm latest, then is an idempotent no-op", async t => {
   const { root, app, setFile, result } = await platformApp(t);
@@ -178,6 +410,13 @@ test("version change and SQL classification gate breaking, authorization-sensiti
   const patchOnly = evaluateReviewRequirements({ ...base, packageChanges: [{ name: CRM, from: "^0.18.5", to: "0.18.7", kind: "patch" }] });
   assert.equal(patchOnly.required, false);
   assert.ok(patchOnly.labels.includes("bw-upgrade:auto-merge-eligible"));
+  for (const files of [{ missing: ["app/page.tsx"] }, { written: [clientTaskRoutes[0]] }]) {
+    const review = evaluateReviewRequirements({ ...base, managedFiles: { ...base.managedFiles, ...files } });
+    assert.equal(review.required, true);
+    assert.ok(review.labels.includes("bw-upgrade:needs-review"));
+    assert.ok(!review.labels.includes("bw-upgrade:auto-merge-eligible"));
+  }
+  assert.equal(evaluateReviewRequirements({ ...base, managedFiles: { ...base.managedFiles, written: ["package.json"] } }).required, false);
   const breaking = evaluateReviewRequirements({ ...base, packageChanges: [{ name: CRM, from: "^0.18.5", to: "0.19.0", kind: "major" }] });
   assert.equal(breaking.required, true);
   assert.ok(breaking.labels.includes("bw-upgrade:breaking"));
