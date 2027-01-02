@@ -81,7 +81,7 @@ async function performUpgrade(moduleKey, argvOptions, runtimeOptions) {
   if (moduleKey && !appManifest.modules[moduleKey] && !(moduleKey === "core" && appManifest.app?.template === "platform")) throw new Error(`Module ${moduleKey} is not installed according to ${path.join(".brightweb", "app-manifest.json")}.`);
   const workspaceRoot = runtimeOptions.workspaceRoot || argvOptions.workspaceRoot || await findWorkspaceRoot(targetDir);
   const updateOptions = { ...argvOptions, targetDir, ...(workspaceRoot ? { workspaceRoot } : {}) };
-  const plan = await buildBrightwebAppUpdatePlan(updateOptions, runtimeOptions);
+  const plan = await buildBrightwebAppUpdatePlan(updateOptions, { ...runtimeOptions, addNewApiStarters: true });
   const live = await scaffoldDrift(targetDir, appManifest.scaffoldFiles);
   const { drifted, missing, intentional, protectedPaths } = live;
   const obsoleteScaffoldFiles = [];

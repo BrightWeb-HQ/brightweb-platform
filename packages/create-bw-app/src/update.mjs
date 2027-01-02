@@ -601,14 +601,22 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
     });
   }
 
-  if (template === "platform") {
-    const canonicalConfigFiles = await createManagedPlatformFiles({ slug: manifest.name || path.basename(targetDir), selectedModules: installedModules, dbInstallPlan });
-
+  const upgradeApiStarters = runtimeOptions.addNewApiStarters && appManifest && template === "platform";
+  const isNewApiStarter = (relativePath) => upgradeApiStarters && relativePath.startsWith("app/api/")
+    && !isAppOwnedSeed(relativePath) && !Object.hasOwn(appManifest.scaffoldFiles, relativePath);
+  const platformFiles = template === "platform"
+    ? await createManagedPlatformFiles({ slug: manifest.name || path.basename(targetDir), selectedModules: installedModules, dbInstallPlan })
+    : null;
+  if (platformFiles) {
     for (const relativePath of MANAGED_PLATFORM_FILES) {
       const targetPath = path.join(targetDir, relativePath);
       const currentContent = (await pathExists(targetPath)) ? await fs.readFile(targetPath, "utf8") : null;
-      const nextContent = canonicalConfigFiles[relativePath];
+      const nextContent = platformFiles[relativePath];
 
+      // The starter pass creates new routes exclusively. Only an explicit
+      // refresh may restore a recorded, missing module-selected route.
+      if (upgradeApiStarters && currentContent === null && MODULE_SELECTED_PLATFORM_FILES.has(relativePath)
+        && (!argvOptions.refreshStarters || isNewApiStarter(relativePath))) continue;
       if (currentContent !== nextContent) {
         fileWrites.push({
           relativePath,
@@ -647,19 +655,26 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
     : [];
   const starterFilesMissing = starterFiles.filter((entry) => entry.status === "missing");
   const starterFilesDrifted = starterFiles.filter((entry) => entry.status === "drifted");
-
-  if (argvOptions.refreshStarters) {
-    for (const entry of starterFiles.filter((candidate) =>
-      !MANAGED_PLATFORM_FILES.includes(candidate.relativePath)
-      && candidate.status !== "current" && (candidate.status === "missing" || candidate.refreshable !== false))) {
-      fileWrites.push({
-        moduleKey: entry.moduleKey,
-        relativePath: entry.relativePath,
-        targetPath: entry.targetPath,
-        content: await fs.readFile(entry.sourcePath, "utf8"),
-        type: "starter",
-      });
+  const untrackedApiPaths = [];
+  for (const { moduleKey, relativePath, targetPath, sourcePath, status, refreshable } of starterFiles) {
+    const newApiStarter = isNewApiStarter(relativePath);
+    // Preflight must also reject an untracked collision when no write is planned.
+    if (newApiStarter && status !== "missing") {
+      untrackedApiPaths.push(relativePath);
+      continue;
     }
+    const refresh = argvOptions.refreshStarters && status !== "current"
+      && (status === "missing" || refreshable !== false)
+      && !MANAGED_PLATFORM_FILES.includes(relativePath);
+    if (!newApiStarter && !refresh) continue;
+    fileWrites.push({
+      moduleKey,
+      relativePath,
+      targetPath,
+      content: platformFiles[relativePath] ?? await fs.readFile(sourcePath, "utf8"),
+      type: "starter",
+      ...(newApiStarter ? { flag: "wx" } : {}),
+    });
   }
 
   // Legacy update may explicitly refresh drift, but never overrides ownership intent.
@@ -673,7 +688,7 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
     targetDir,
     scaffoldFiles: appManifest.scaffoldFiles,
     moduleKeys: installedModules,
-    relativePaths: fileWrites.map((entry) => entry.relativePath),
+    relativePaths: [...untrackedApiPaths, ...fileWrites.map((entry) => entry.relativePath)],
   });
 
   await assertMutationTargets(targetDir, [".brightweb/app-manifest.json", ...fileWrites.map((write) => write.relativePath)]);

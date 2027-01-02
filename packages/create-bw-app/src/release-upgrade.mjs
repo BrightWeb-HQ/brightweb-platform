@@ -135,7 +135,7 @@ export async function releaseSetUpgrade(moduleKey, argvOptions, runtimeOptions, 
     const changed = result.packageChanges.length + result.managedFiles.written.length
       + result.managedFiles.deleted.length + result.migrations.appended.length + result.migrations.recovered.length;
     result.status = changed === 0 ? "no-op" : upgrade.dryRun ? "planned" : "upgraded";
-    result.review = changed === 0
+    result.review = changed === 0 && result.managedFiles.missing.length === 0
       ? { required: false, reasons: [], labels: [] }
       : evaluateReviewRequirements(result);
     output.write(`bw upgrade --release-set ${releaseId}: ${result.status}${result.review.required ? ` (review required: ${result.review.reasons.length} reason${result.review.reasons.length === 1 ? "" : "s"})` : ""}\n`);
