@@ -1,5 +1,24 @@
 # @brightweblabs/module-marketing
 
+## 0.5.6
+
+### Patch Changes
+
+- 6af60d5: "Send now" and scheduled campaigns queue all recipients and start delivery in one database transaction. Large sends start much faster, and an interrupted send leaves the campaign unchanged. If an older interrupted send left people queued who are no longer in the audience, they are kept as `skipped` and not emailed. Saved segment rules are still validated when sending, and their dates must be ISO 8601. Apply `20261226130000_marketing_segment_preview` and `20261226140000_marketing_atomic_send`, in that order; until then, sending works the old way.
+- e88df69: Campaigns with more than 1,000 recipients are no longer marked as sent while some recipients are still waiting, and their sent and failed totals now cover everyone.
+- aa1d20d: Compute segment analytics in the database instead of reading every message event into Node. The new `get_marketing_campaign_set_metrics` function is executable by the service role only. Apply `20261226110000_marketing_segment_metrics.sql` to get the faster path; until then, segment analytics keep using the previous queries.
+- d7e8542: Segment previews now ask the database for the count and the first names in one call instead of downloading every contact after each rule change. Results are the same. Apply the `20261226130000_marketing_segment_preview` migration to get the faster path; until then, previews keep working the old way.
+- ca1cf90: Marketing workflows no longer stop for good when a contact is deleted soon after its status changed. The activity scan now skips events whose contact no longer exists and continues with later ones. Any other database error still leaves the scan where it was, so no event is lost.
+- Updated dependencies [262aa2f]
+- Updated dependencies [578769d]
+- Updated dependencies [e4b26d4]
+- Updated dependencies [9d293b2]
+- Updated dependencies [2a41d85]
+- Updated dependencies [dba247f]
+  - @brightweblabs/app-shell@0.17.0
+  - @brightweblabs/infra@0.7.2
+  - @brightweblabs/core-auth@0.12.5
+
 ## 0.5.5
 
 ### Patch Changes

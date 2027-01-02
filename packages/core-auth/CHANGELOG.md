@@ -1,5 +1,15 @@
 # @brightweblabs/core-auth
 
+## 0.12.5
+
+### Patch Changes
+
+- 9d293b2: Run the signed-in access checks together instead of one after another, and share them between a layout and its page within one server render. Access is still granted only after `auth.getUser()` succeeds, and every status, message and log is unchanged. The profile lookup now calls the existing `current_profile_id` database function, so test stubs that imitate the Supabase API must answer it. No migration is needed.
+- dba247f: Build and test against Next.js 16.4.5, which contains the current Next.js security fixes. This changes a development dependency only: runtime dependencies and the supported `next` peer range (`^16.0.0`) stay the same. New apps start on the matching package versions.
+- Updated dependencies [578769d]
+- Updated dependencies [dba247f]
+  - @brightweblabs/infra@0.7.2
+
 ## 0.12.4
 
 ### Patch Changes
