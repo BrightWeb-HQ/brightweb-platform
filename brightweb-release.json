@@ -11,6 +11,6 @@
     "@brightweblabs/module-projects": "0.21.3",
     "@brightweblabs/theme": "0.8.5",
     "@brightweblabs/ui": "1.5.8",
-    "create-bw-app": "0.28.2"
+    "create-bw-app": "0.28.3"
   }
 }
