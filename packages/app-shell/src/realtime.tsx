@@ -155,8 +155,6 @@ export function ShellRealtimeBridge({
   const pathname = usePathname() ?? "";
   const router = useRouter();
   const pathnameRef = useRef(pathname);
-  const projectPayloadsRef = useRef<AppActivityRealtimePayload[]>([]);
-  const dashboardDetailRef = useRef<DashboardRefreshEventDetail | null>(null);
 
   const schedulersRef = useRef<RefreshScheduler[]>([]);
   const routeRefreshDoneRef = useRef<(() => void) | null>(null);
@@ -177,6 +175,11 @@ export function ShellRealtimeBridge({
 
   useEffect(() => {
     if (!enabled) return;
+
+    let connection: "initial" | "subscribed" | "disconnected" | "stopped" = "initial";
+    let projectPayloads: AppActivityRealtimePayload[] = [];
+    let catchUpProjects = false;
+    let dashboardDetail: DashboardRefreshEventDetail | null = null;
 
     // Each callback returns false when the current page has nothing to refresh,
     // so events for other pages never hold back this one.
@@ -206,15 +209,17 @@ export function ShellRealtimeBridge({
         window.dispatchEvent(new Event(ADMIN_REALTIME_REFRESH_EVENT));
       }),
       dashboard: live(() => {
-        const pending = dashboardDetailRef.current;
-        dashboardDetailRef.current = null;
+        const pending = dashboardDetail;
+        dashboardDetail = null;
         if (pathnameRef.current !== "/dashboard" || !pending) return false;
         dispatchCustomEvent(DASHBOARD_EVENTS.refresh, pending);
       }),
       projects: live(() => {
-        const pending = projectPayloadsRef.current;
-        projectPayloadsRef.current = [];
-        if (pending.length === 0) return false;
+        const pending = projectPayloads;
+        const refreshAll = catchUpProjects;
+        projectPayloads = [];
+        catchUpProjects = false;
+        if (!refreshAll && pending.length === 0) return false;
 
         const route = getProjectRouteContext(pathnameRef.current);
         if (!route) return false;
@@ -231,7 +236,7 @@ export function ShellRealtimeBridge({
           pending,
           route.projectId
         );
-        if (routePayloads.length === 0) return false;
+        if (!refreshAll && routePayloads.length === 0) return false;
 
         if (
           routePayloads.some(
@@ -247,33 +252,57 @@ export function ShellRealtimeBridge({
       }),
     };
     schedulersRef.current = Object.values(schedulers);
-    const cancelRefreshes = () => {
+    const stopRefreshes = () => {
+      connection = "stopped";
       for (const scheduler of Object.values(schedulers)) scheduler.cancel();
-      projectPayloadsRef.current = [];
-      dashboardDetailRef.current = null;
+      projectPayloads = [];
+      catchUpProjects = false;
+      dashboardDetail = null;
     };
 
     const scheduleDashboardRefresh = (detail: DashboardRefreshEventDetail) => {
-      dashboardDetailRef.current = mergeDashboardRefreshEventDetails(
-        dashboardDetailRef.current,
-        detail
-      );
+      dashboardDetail = mergeDashboardRefreshEventDetails(dashboardDetail, detail);
       schedulers.dashboard.request();
     };
 
-    const scheduleProjectRefresh = (payload: AppActivityRealtimePayload) => {
-      projectPayloadsRef.current.push(payload);
+    // A gap can affect any section. Keep real project events queued so a known
+    // deletion or access removal still takes precedence over a route refresh.
+    const catchUp = () => {
+      catchUpProjects = true;
       schedulers.projects.request();
+      if (viewer.isStaff) {
+        schedulers.notifications.request();
+        schedulers.crm.request();
+        scheduleDashboardRefresh({ source: "realtime" });
+      }
+      if (viewer.isAdmin) schedulers.admin.request();
     };
 
-    document.documentElement.dataset.brightwebRealtimeStatus = "CONNECTING";
-    delete document.documentElement.dataset.brightwebRealtimeError;
+    const onStatus = (status: string, error?: Error) => {
+      if (connection === "stopped") return;
+      const { dataset } = document.documentElement;
+      dataset.brightwebRealtimeStatus = status;
+      if (error) dataset.brightwebRealtimeError = error.message;
+      else delete dataset.brightwebRealtimeError;
 
+      if (status === "NO_SESSION") {
+        stopRefreshes();
+      } else if (status === "SUBSCRIBED") {
+        const reconnected = connection === "disconnected";
+        connection = "subscribed";
+        if (reconnected) catchUp();
+      } else if (connection === "subscribed") {
+        connection = "disconnected";
+      }
+    };
+
+    onStatus("CONNECTING");
     const unsubscribe = subscribeToAppActivityEvents({
       // Project clients only need project changes. Staff subscribe without a
       // client filter so newly added platform domains work by default.
       domains: viewer.isStaff ? undefined : ["projects"],
       onInsert: (payload) => {
+        if (connection === "stopped") return;
         const count = Number.parseInt(
           document.documentElement.dataset.brightwebRealtimeEventCount ?? "0",
           10
@@ -309,7 +338,8 @@ export function ShellRealtimeBridge({
         }
 
         if (payload.new.domain === "projects") {
-          scheduleProjectRefresh(payload);
+          projectPayloads.push(payload);
+          schedulers.projects.request();
           if (viewer.isStaff) {
             scheduleDashboardRefresh({
               source: "realtime",
@@ -321,25 +351,20 @@ export function ShellRealtimeBridge({
         }
       },
       onAuth: (state) => {
+        if (connection === "stopped") return;
         document.documentElement.dataset.brightwebRealtimeAuth = state;
         // A sign-out in another tab invalidates the mounted viewer and its channels.
         if (state === "NO_SESSION") {
-          cancelRefreshes();
+          onStatus(state);
           window.location.replace("/login");
         }
       },
-      onStatus: (status, error) => {
-        document.documentElement.dataset.brightwebRealtimeStatus = status;
-        if (error)
-          document.documentElement.dataset.brightwebRealtimeError =
-            error.message;
-        else delete document.documentElement.dataset.brightwebRealtimeError;
-      },
+      onStatus,
     });
 
     return () => {
+      stopRefreshes();
       unsubscribe();
-      cancelRefreshes();
       schedulersRef.current = [];
     };
   }, [enabled, router, viewer.isAdmin, viewer.isStaff, viewer.profileId]);

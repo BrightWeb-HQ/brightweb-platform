@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, Clock3, RefreshCw } from "lucide-react";
 import {
   sheetBodyClassName,
@@ -62,7 +62,13 @@ function ActivityRow({ item, showDetails = false }: { item: ProjectActivityItem;
   );
 }
 
-export function ProjectRecentActivity({ projectId, activity, total }: ProjectRecentActivityProps) {
+type ActivityRequest = { page: number; append: boolean };
+
+export function ProjectRecentActivity(props: ProjectRecentActivityProps) {
+  return <RecentActivity key={props.projectId} {...props} />;
+}
+
+function RecentActivity({ projectId, activity, total }: ProjectRecentActivityProps) {
   const client = useProjectsUiClient();
   const dictionary = useProjectsUiDictionary();
   const [isSheetOpen, setSheetOpen] = useState(false);
@@ -70,19 +76,17 @@ export function ProjectRecentActivity({ projectId, activity, total }: ProjectRec
   const [fullPage, setFullPage] = useState(1);
   const [fullTotal, setFullTotal] = useState(total);
   const [isLoadingFull, setLoadingFull] = useState(false);
-  const [hasFullError, setHasFullError] = useState(false);
+  const [failedRequest, setFailedRequest] = useState<ActivityRequest | null>(null);
+  const requestGeneration = useRef(0);
   const previewItems = getCompactCollectionPreview(activity);
 
-  useEffect(() => {
-    if (isSheetOpen) return;
-    setFullActivity(activity);
-    setFullTotal(total);
-    setFullPage(1);
-  }, [activity, isSheetOpen, total]);
+  useEffect(() => () => { requestGeneration.current += 1; }, []);
 
-  const loadFullPage = useCallback(async (page: number, append: boolean) => {
+  const loadFullPage = async (request: ActivityRequest) => {
+    const generation = ++requestGeneration.current;
+    const { page, append } = request;
     setLoadingFull(true);
-    setHasFullError(false);
+    setFailedRequest(null);
     try {
       const result = client.queryProjectActivity
         ? await client.queryProjectActivity(projectId, { page, pageSize: 50 })
@@ -93,6 +97,7 @@ export function ProjectRecentActivity({ projectId, activity, total }: ProjectRec
           total: items.length,
           totalPages: 1,
         }));
+      if (generation !== requestGeneration.current) return;
       setFullActivity((current) => {
         if (!append) return result.items;
         const itemsById = new Map(current.map((item) => [item.id, item]));
@@ -102,22 +107,23 @@ export function ProjectRecentActivity({ projectId, activity, total }: ProjectRec
       setFullPage(result.page);
       setFullTotal(result.total);
     } catch {
-      setHasFullError(true);
+      if (generation === requestGeneration.current) setFailedRequest(request);
     } finally {
-      setLoadingFull(false);
+      if (generation === requestGeneration.current) setLoadingFull(false);
     }
-  }, [client, projectId]);
+  };
 
   const handleSheetChange = (open: boolean) => {
+    requestGeneration.current += 1;
     setSheetOpen(open);
-    if (!open) return;
-    if (total <= activity.length) {
-      setFullActivity(activity);
-      setFullTotal(total);
-      setFullPage(1);
-      return;
+    setFailedRequest(null);
+    setLoadingFull(false);
+    setFullActivity(activity);
+    setFullTotal(total);
+    setFullPage(1);
+    if (open && total > activity.length) {
+      void loadFullPage({ page: 1, append: false });
     }
-    void loadFullPage(1, false);
   };
 
   return (
@@ -147,7 +153,7 @@ export function ProjectRecentActivity({ projectId, activity, total }: ProjectRec
             description={<>{dictionary.detail.fullActivityDescription}</>}
           />
           <div className={sheetBodyClassName} aria-busy={isLoadingFull} aria-live="polite">
-            {fullActivity.length === 0 && !isLoadingFull && !hasFullError ? (
+            {fullActivity.length === 0 && !isLoadingFull && !failedRequest ? (
               <p className="text-meta text-muted-foreground px-1 py-2">{dictionary.detail.noActivity}</p>
             ) : fullActivity.length > 0 ? (
               <ul className="overflow-hidden rounded-[var(--radius-card)] border border-[color:var(--border)]">
@@ -156,22 +162,22 @@ export function ProjectRecentActivity({ projectId, activity, total }: ProjectRec
                 ))}
               </ul>
             ) : null}
-            {hasFullError ? (
+            {failedRequest ? (
               <div className="mt-3 flex items-center gap-3" role="alert">
                 <p className="text-meta text-destructive">{dictionary.detail.activityError}</p>
-                <Button type="button" variant="outline" size="sm" onClick={() => void loadFullPage(fullPage, false)}>
+                <Button type="button" variant="outline" size="sm" onClick={() => void loadFullPage(failedRequest)}>
                   <RefreshCw className="size-4" aria-hidden="true" />
                   {dictionary.actions.retry}
                 </Button>
               </div>
             ) : null}
-            {fullActivity.length < fullTotal ? (
+            {!failedRequest && fullActivity.length < fullTotal ? (
               <Button
                 type="button"
                 variant="outline"
                 className="mt-4 w-full"
                 disabled={isLoadingFull}
-                onClick={() => void loadFullPage(fullPage + 1, true)}
+                onClick={() => void loadFullPage({ page: fullPage + 1, append: true })}
               >
                 {isLoadingFull ? dictionary.detail.loading : dictionary.detail.loadMoreActivity}
               </Button>
