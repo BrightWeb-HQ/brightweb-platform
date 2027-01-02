@@ -208,54 +208,80 @@ async function performUpgrade(moduleKey, argvOptions, runtimeOptions) {
   for (const entry of plan.fileDeletes) output.write(`- obsolete managed file: ${entry.relativePath}\n`);
   if (argvOptions.dryRun) return { dryRun: true, plan, migrationPlan, drifted, missing, intentional };
 
-  for (const write of plan.fileWrites) {
-    await fs.mkdir(path.dirname(write.targetPath), { recursive: true });
-    await fs.writeFile(write.targetPath, write.content, { encoding: "utf8", flag: write.flag ?? "w" });
-  }
-  for (const deletion of plan.fileDeletes) {
-    await fs.unlink(deletion.targetPath);
-    delete appManifest.scaffoldFiles[deletion.relativePath];
-  }
-  await applyMigrationWrites(migrationPlan.writes);
-  appManifest.migrationCursor = migrationPlan.nextCursor;
-  appManifest.migrationDeferrals ??= {};
-  for (const key of moduleKeys) {
-    const firstDeferred = migrationPlan.deferred.find((entry) => entry.moduleKey === key);
-    if (firstDeferred?.destructive) {
-      appManifest.migrationDeferrals[key] = {
-        reason: "destructive",
-        cursor: migrationPlan.nextCursor[key],
-        nextMigration: firstDeferred.fileName,
-      };
-    } else {
-      delete appManifest.migrationDeferrals[key];
+  const createdNewStarters = [];
+  try {
+    for (const write of plan.fileWrites) {
+      await fs.mkdir(path.dirname(write.targetPath), { recursive: true });
+      await fs.writeFile(write.targetPath, write.content, { encoding: "utf8", flag: write.flag ?? "w" });
+      if (write.flag === "wx") createdNewStarters.push(write);
     }
-  }
-  if (Object.keys(appManifest.migrationDeferrals).length === 0) delete appManifest.migrationDeferrals;
-  for (const [key, entry] of Object.entries(appManifest.modules)) {
-    const packageName = catalog[key]?.packageName;
-    if (catalog[key]?.packageRoot || plan.targetVersions?.[packageName]) entry.version = catalog[key].version;
-  }
-  for (const write of plan.fileWrites) {
-    const relativePath = write.relativePath;
-    const existingRecord = appManifest.scaffoldFiles[relativePath];
-    if (!existingRecord && write.type !== "starter") continue;
-    const targetPath = resolveSafeRelativePath(targetDir, relativePath, "Manifest scaffold file path");
-    if (protectedPaths.has(relativePath)) continue;
-    if (!(await pathExists(targetPath))) continue;
-    const hash = await hashFile(targetPath);
-    if (existingRecord) {
-      existingRecord.hash = hash;
-      existingRecord.status = "current";
-    } else {
-      appManifest.scaffoldFiles[relativePath] = {
-        module: write.moduleKey || "platform-base",
-        hash,
+    for (const deletion of plan.fileDeletes) {
+      await fs.unlink(deletion.targetPath);
+      delete appManifest.scaffoldFiles[deletion.relativePath];
+    }
+    await applyMigrationWrites(migrationPlan.writes);
+    appManifest.migrationCursor = migrationPlan.nextCursor;
+    appManifest.migrationDeferrals ??= {};
+    for (const key of moduleKeys) {
+      const firstDeferred = migrationPlan.deferred.find((entry) => entry.moduleKey === key);
+      if (firstDeferred?.destructive) {
+        appManifest.migrationDeferrals[key] = {
+          reason: "destructive",
+          cursor: migrationPlan.nextCursor[key],
+          nextMigration: firstDeferred.fileName,
+        };
+      } else {
+        delete appManifest.migrationDeferrals[key];
+      }
+    }
+    if (Object.keys(appManifest.migrationDeferrals).length === 0) delete appManifest.migrationDeferrals;
+    for (const [key, entry] of Object.entries(appManifest.modules)) {
+      const packageName = catalog[key]?.packageName;
+      if (catalog[key]?.packageRoot || plan.targetVersions?.[packageName]) entry.version = catalog[key].version;
+    }
+    for (const write of plan.fileWrites) {
+      const relativePath = write.relativePath;
+      const existingRecord = appManifest.scaffoldFiles[relativePath];
+      if (!existingRecord && write.type !== "starter") continue;
+      const targetPath = resolveSafeRelativePath(targetDir, relativePath, "Manifest scaffold file path");
+      if (protectedPaths.has(relativePath)) continue;
+      if (!(await pathExists(targetPath))) continue;
+      const hash = await hashFile(targetPath);
+      if (existingRecord) {
+        existingRecord.hash = hash;
+        existingRecord.status = "current";
+      } else {
+        appManifest.scaffoldFiles[relativePath] = {
+          module: write.moduleKey || "platform-base",
+          hash,
+          status: "current",
+        };
+      }
+    }
+    for (const entry of plan.recoveredApiStarters ?? []) {
+      const targetPath = resolveSafeRelativePath(targetDir, entry.relativePath, "Manifest scaffold file path");
+      if (protectedPaths.has(entry.relativePath) || appManifest.scaffoldFiles[entry.relativePath]) continue;
+      if (!(await pathExists(targetPath))) continue;
+      appManifest.scaffoldFiles[entry.relativePath] = {
+        module: entry.moduleKey || "platform-base",
+        hash: await hashFile(targetPath),
         status: "current",
       };
     }
+    await writeAppManifest(targetDir, appManifest);
+  } catch (error) {
+    // Roll back newly created, unchanged API starters so an interrupted upgrade
+    // does not leave untracked files behind before the manifest is written.
+    for (const write of createdNewStarters.reverse()) {
+      try {
+        const current = await fs.readFile(write.targetPath, "utf8");
+        if (current === write.content) await fs.unlink(write.targetPath);
+      } catch {
+        // Preserve the original upgrade failure.
+      }
+    }
+    throw error;
   }
-  await writeAppManifest(targetDir, appManifest);
   // Explicit installation also reconciles a previous failed install after files were updated.
   if (argvOptions.install) {
     await reconcileDependencyInstallation({ ...plan, targetDir }, runtimeOptions, appManifest);

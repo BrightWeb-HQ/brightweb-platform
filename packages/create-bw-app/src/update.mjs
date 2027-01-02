@@ -656,11 +656,19 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
   const starterFilesMissing = starterFiles.filter((entry) => entry.status === "missing");
   const starterFilesDrifted = starterFiles.filter((entry) => entry.status === "drifted");
   const untrackedApiPaths = [];
+  const recoveredApiStarters = [];
   for (const { moduleKey, relativePath, targetPath, sourcePath, status, refreshable } of starterFiles) {
     const newApiStarter = isNewApiStarter(relativePath);
-    // Preflight must also reject an untracked collision when no write is planned.
     if (newApiStarter && status !== "missing") {
-      untrackedApiPaths.push(relativePath);
+      // Adopt byte-identical API starters left behind by an interrupted upgrade;
+      // reject symlinks, directories, or differing user files before any writes.
+      const expectedContent = platformFiles[relativePath] ?? await fs.readFile(sourcePath, "utf8");
+      const stat = await fs.lstat(targetPath);
+      if (stat.isFile() && await fs.readFile(targetPath, "utf8") === expectedContent) {
+        recoveredApiStarters.push({ moduleKey, relativePath, targetPath });
+      } else {
+        untrackedApiPaths.push(relativePath);
+      }
       continue;
     }
     const refresh = argvOptions.refreshStarters && status !== "current"
@@ -691,7 +699,11 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
     relativePaths: [...untrackedApiPaths, ...fileWrites.map((entry) => entry.relativePath)],
   });
 
-  await assertMutationTargets(targetDir, [".brightweb/app-manifest.json", ...fileWrites.map((write) => write.relativePath)]);
+  await assertMutationTargets(targetDir, [
+    ".brightweb/app-manifest.json",
+    ...fileWrites.map((write) => write.relativePath),
+    ...recoveredApiStarters.map((entry) => entry.relativePath),
+  ]);
 
   const modulesConfigMismatch = template === "platform"
     ? await detectModulesConfigMismatch(targetDir, installedModules)
@@ -717,6 +729,7 @@ export async function buildBrightwebAppUpdatePlan(argvOptions = {}, runtimeOptio
     dbInstallPlan,
     modulesConfigMismatch,
     fileWrites,
+    recoveredApiStarters,
   };
 }
 

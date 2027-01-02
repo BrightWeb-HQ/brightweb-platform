@@ -214,6 +214,53 @@ test("a route created after preflight is never overwritten or claimed", async t 
   assert.equal((await readJson(manifestPath)).scaffoldFiles[file], undefined);
 });
 
+test("an interrupted upgrade rolls back new API starters and recovers byte-identical leftovers on retry", async t => {
+  const { app, setFile, result } = await platformApp(t);
+  const manifestPath = path.join(app, ".brightweb/app-manifest.json");
+  const manifest = await readJson(manifestPath);
+  const [firstRoute, secondRoute] = clientTaskRoutes;
+  const realApp = await fs.realpath(app);
+  const firstTarget = path.join(realApp, firstRoute);
+  const secondTarget = path.join(realApp, secondRoute);
+  const firstSource = await fs.readFile(firstTarget, "utf8");
+  for (const file of clientTaskRoutes) {
+    delete manifest.scaffoldFiles[file];
+    await fs.unlink(path.join(app, file));
+  }
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+  // Case 1: write failure on route #2 rolls back newly created route #1 so retry is unblocked.
+  const write = fs.writeFile;
+  const mock = t.mock.method(fs, "writeFile", async (...args: Parameters<typeof write>) => {
+    if (args[0] === secondTarget) {
+      const error = Object.assign(new Error("no space left"), { code: "ENOSPC" });
+      throw error;
+    }
+    return write(...args);
+  });
+  await assert.rejects(upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app)), { code: "ENOSPC" });
+  mock.mock.restore();
+  await assert.rejects(fs.stat(firstTarget), { code: "ENOENT" }, "newly created starter must be rolled back on write failure");
+  assert.equal((await readJson(manifestPath)).scaffoldFiles[firstRoute], undefined);
+
+  // Case 2: hard crash left a byte-identical route #1 on disk without manifest entry; retry adopts it.
+  await fs.mkdir(path.dirname(firstTarget), { recursive: true });
+  await fs.writeFile(firstTarget, firstSource, "utf8");
+  await upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app));
+  const recovered = await readJson(result);
+  assert.equal(recovered.status, "upgraded");
+  assert.deepEqual(recovered.managedFiles.recovered, [firstRoute]);
+  assert.equal(recovered.review.required, true);
+  const upgradedManifest = await readJson(manifestPath);
+  for (const file of clientTaskRoutes) {
+    assert.equal(upgradedManifest.scaffoldFiles[file]?.status, "current", file);
+  }
+  await upgradeBrightwebApp(undefined, { releaseSet: setFile, resultFile: result }, runtime(app));
+  const retry = await readJson(result);
+  assert.equal(retry.status, "no-op");
+  assert.equal(retry.review.required, false);
+});
+
 test("doctor distinguishes immutable 0.27.1 replay order from fresh SQL after a release-set upgrade", async t => {
   const { root, app, setFile, result } = await platformApp(t);
   const fresh = await doctorBrightwebApp({}, runtime(app));
